@@ -55,6 +55,13 @@
     }
     input[type="text"] { flex: 1; min-width: 140px; }
     input[type="number"] { width: 78px; }
+    input[type="range"] {
+      flex: 1;
+      min-width: 110px;
+      padding: 0;
+      accent-color: #2563eb;
+      cursor: pointer;
+    }
     button { cursor: pointer; background: #22335c; }
     button:hover { background: #2d4378; }
     button.primary { background: #2563eb; border-color: #2563eb; font-weight: 600; }
@@ -164,7 +171,7 @@
     </div>
 
     <div class="box">
-      <h2>Tìm & phát nhạc + Trim</h2>
+      <h2>Tìm & phát nhạc + Âm lượng + Trim</h2>
       <div class="row">
         <input id="query" type="text" placeholder="Nhập tên bài hát..." onkeydown="if(event.key==='Enter') searchSongs()" />
         <button class="primary" onclick="searchSongs()">Tìm bài</button>
@@ -172,6 +179,13 @@
         <button class="danger" onclick="sendTool('self.otto.stop_web_music')">Tắt nhạc</button>
       </div>
       <div id="searchResults" class="results"></div>
+      <div class="row">
+        <span>Âm lượng: <strong id="volVal">70</strong>%</span>
+        <button onclick="changeVolume(-10)">- Giảm</button>
+        <button onclick="changeVolume(10)">+ Tăng</button>
+        <button onclick="setVolume(0)">Tắt tiếng</button>
+        <input id="volSlider" type="range" min="0" max="100" step="5" value="70" oninput="previewVolume(this.value)" onchange="setVolume(this.value)" />
+      </div>
       <div class="row">
         <select id="trimType">
           <option value="body">body</option>
@@ -197,6 +211,8 @@
 
     let fpsCount = 0;
     let lastBlobUrl = null;
+    let currentVolume = 70;
+
     setInterval(() => {
       document.getElementById('camFps').textContent = String(fpsCount);
       fpsCount = 0;
@@ -212,6 +228,28 @@
       if (ws.readyState !== WebSocket.OPEN) return log('Chưa kết nối tới server.');
       ws.send(JSON.stringify({ type: 'mcp_call', tool, arguments: args }));
       log(`-> ${tool} ${JSON.stringify(args)}`);
+    }
+
+    function updateVolumeDisplay(val) {
+      const clamped = Math.max(0, Math.min(100, Number(val) || 0));
+      currentVolume = clamped;
+      document.getElementById('volVal').textContent = String(clamped);
+      document.getElementById('volSlider').value = String(clamped);
+      return clamped;
+    }
+
+    function previewVolume(val) {
+      const clamped = Math.max(0, Math.min(100, Number(val) || 0));
+      document.getElementById('volVal').textContent = String(clamped);
+    }
+
+    function setVolume(val) {
+      const vol = updateVolumeDisplay(val);
+      sendTool('self.audio.set_volume', { volume: vol });
+    }
+
+    function changeVolume(delta) {
+      setVolume(currentVolume + delta);
     }
 
     function action(name) {
@@ -300,45 +338,3 @@
     };
 
     ws.onclose = () => {
-      document.getElementById('uiConn').textContent = 'Offline';
-      document.getElementById('uiConn').className = 'off';
-      log('Mất kết nối Web UI.');
-    };
-
-    ws.onmessage = (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        const blob = new Blob([ev.data], { type: 'image/jpeg' });
-        const url = URL.createObjectURL(blob);
-        showCamera(url);
-        if (lastBlobUrl) setTimeout(() => URL.revokeObjectURL(lastBlobUrl), 400);
-        lastBlobUrl = url;
-        return;
-      }
-
-      const data = JSON.parse(ev.data);
-      if (data.type === 'robot_status') {
-        const el = document.getElementById('robotConn');
-        el.textContent = data.connected ? 'Online' : 'Offline';
-        el.className = data.connected ? 'ok' : 'off';
-        log(`Robot ${data.connected ? 'kết nối' : 'ngắt kết nối'}`);
-      } else if (data.type === 'camera_frame' && data.image) {
-        showCamera(data.image);
-      } else if (data.type === 'robot_message') {
-        log(`Robot: ${JSON.stringify(data.payload)}`);
-        try {
-          const txt = data.payload?.result?.content?.[0]?.text;
-          if (typeof txt === 'string' && txt.startsWith('{')) {
-            const info = JSON.parse(txt);
-            if (info.ip) document.getElementById('robotIp').textContent = info.ip;
-            if (typeof info.level === 'number') {
-              document.getElementById('robotBat').textContent = `${info.level}%`;
-            }
-          }
-        } catch (_) {}
-      } else {
-        log(JSON.stringify(data));
-      }
-    };
-  </script>
-</body>
-</html>
