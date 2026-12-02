@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Desk Emoji Bot — Điều khiển</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #0d1322;
+      color: #eef3ff;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      background: #17213a;
+      padding: 12px 16px;
+      border-radius: 10px;
+      margin-bottom: 16px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+    .box {
+      background: #17213a;
+      border-radius: 10px;
+      padding: 14px;
+    }
+    h2 {
+      margin: 0 0 10px;
+      font-size: 1rem;
+      color: #4be8ff;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+      align-items: center;
+    }
+    input, select, button {
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #2d3e68;
+      background: #0e1526;
+      color: #eef3ff;
+      font-size: 0.9rem;
+    }
+    input[type="text"] { flex: 1; min-width: 140px; }
+    input[type="number"] { width: 78px; }
+    button { cursor: pointer; background: #22335c; }
+    button:hover { background: #2d4378; }
+    button.primary { background: #2563eb; border-color: #2563eb; font-weight: 600; }
+    button.danger { background: #7f1d1d; border-color: #ef4444; }
+    .cam-wrap {
+      width: 100%;
+      max-width: 300px;
+      aspect-ratio: 1 / 1;
+      margin: 0 auto 10px;
+      background: #080c16;
+      border: 1px dashed #2d3e68;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .cam-wrap img { width: 100%; height: 100%; object-fit: contain; display: none; }
+    pre {
+      background: #090e1a;
+      padding: 10px;
+      border-radius: 8px;
+      height: 180px;
+      overflow-y: auto;
+      font-size: 0.8rem;
+      margin: 0;
+      white-space: pre-wrap;
+    }
+    .ok { color: #34d399; font-weight: 600; }
+    .off { color: #f87171; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <strong>Desk Emoji Bot Server</strong>
+    <div class="row" style="margin:0;">
+      <span>UI: <strong id="uiConn" class="off">Offline</strong></span>
+      <span>Robot: <strong id="robotConn" class="off">Offline</strong></span>
+      <span>IP: <strong id="robotIp">--</strong></span>
+      <span>Pin: <strong id="robotBat">--</strong></span>
+      <button onclick="syncStatus()">Cập nhật</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="box">
+      <h2>Camera</h2>
+      <div class="cam-wrap">
+        <img id="camView" alt="Camera" />
+        <span id="camHint" style="color:#94a3b8;font-size:0.85rem;padding:8px;text-align:center;">
+          Đang chờ ảnh camera từ robot...
+        </span>
+      </div>
+      <div>FPS: <strong id="camFps">0</strong></div>
+    </div>
+
+    <div class="box">
+      <h2>Chuyển động & biểu cảm</h2>
+      <div class="row">
+        <label>Steps <input id="steps" type="number" min="1" max="10" value="2" /></label>
+        <label>Speed <input id="speed" type="number" min="100" max="2000" step="50" value="500" /></label>
+        <label>Amount <input id="amount" type="number" min="10" max="60" value="30" /></label>
+      </div>
+      <div class="row">
+        <button class="primary" onclick="action('nod')">Gật đầu</button>
+        <button onclick="action('shake_head')">Lắc đầu</button>
+        <button onclick="action('happy_swing')">Vui vẻ</button>
+        <button onclick="action('look_around')">Quan sát</button>
+      </div>
+      <div class="row">
+        <button onclick="action('think')">Suy nghĩ</button>
+        <button onclick="action('confused')">Ngơ ngác</button>
+        <button onclick="action('sleepy')">Buồn ngủ</button>
+        <button onclick="action('wake_up')">Thức giấc</button>
+      </div>
+      <div class="row">
+        <button onclick="action('look_left')">Trái</button>
+        <button onclick="action('look_right')">Phải</button>
+        <button onclick="action('look_up')">Lên</button>
+        <button onclick="action('look_down')">Xuống</button>
+        <button onclick="action('home')">Home</button>
+        <button class="danger" onclick="sendTool('self.otto.stop')">Dừng</button>
+      </div>
+    </div>
+
+    <div class="box">
+      <h2>Tìm & phát nhạc + Trim</h2>
+      <div class="row">
+        <input id="query" type="text" placeholder="Tên bài hát..." />
+        <button class="primary" onclick="playMusic()">Phát</button>
+        <button class="danger" onclick="sendTool('self.otto.stop_web_music')">Tắt nhạc</button>
+      </div>
+      <div class="row">
+        <select id="trimType">
+          <option value="body">body</option>
+          <option value="head">head</option>
+        </select>
+        <input id="trimVal" type="number" min="-30" max="30" value="0" />
+        <button onclick="saveTrim()">Lưu Trim</button>
+        <button onclick="sendTool('self.otto.get_trims')">Xem Trim</button>
+      </div>
+    </div>
+
+    <div class="box">
+      <h2>Log</h2>
+      <div class="row"><button onclick="document.getElementById('log').textContent=''">Xoá log</button></div>
+      <pre id="log"></pre>
+    </div>
+  </div>
+
+  <script>
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws-ui`);
+    ws.binaryType = 'arraybuffer';
+
+    let fpsCount = 0;
+    let lastBlobUrl = null;
+    setInterval(() => {
+      document.getElementById('camFps').textContent = String(fpsCount);
+      fpsCount = 0;
+    }, 1000);
+
+    function log(msg) {
+      const el = document.getElementById('log');
+      el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function sendTool(tool, args = {}) {
+      if (ws.readyState !== WebSocket.OPEN) return log('Chưa kết nối tới server.');
+      ws.send(JSON.stringify({ type: 'mcp_call', tool, arguments: args }));
+      log(`-> ${tool} ${JSON.stringify(args)}`);
+    }
+
+    function action(name) {
+      sendTool('self.otto.action', {
+        action: name,
+        steps: Number(document.getElementById('steps').value) || 2,
+        speed: Number(document.getElementById('speed').value) || 500,
+        amount: Number(document.getElementById('amount').value) || 30
+      });
+    }
+
+    function playMusic() {
+      const q = document.getElementById('query').value.trim();
+      if (!q) return log('Nhập tên bài hát trước.');
+      sendTool('self.otto.play_search_music', { query: q });
+    }
+
+    function saveTrim() {
+      sendTool('self.otto.set_trim', {
+        servo_type: document.getElementById('trimType').value,
+        trim_value: Number(document.getElementById('trimVal').value) || 0
+      });
+    }
+
+    function syncStatus() {
+      sendTool('self.otto.get_ip');
+      sendTool('self.battery.get_level');
+      sendTool('self.otto.get_trims');
+    }
+
+    function showCamera(src) {
+      const img = document.getElementById('camView');
+      const hint = document.getElementById('camHint');
+      img.src = src;
+      img.style.display = 'block';
+      hint.style.display = 'none';
+      fpsCount++;
+    }
+
+    ws.onopen = () => {
+      document.getElementById('uiConn').textContent = 'Online';
+      document.getElementById('uiConn').className = 'ok';
+      log('Đã kết nối Web UI.');
+    };
+
+    ws.onclose = () => {
+      document.getElementById('uiConn').textContent = 'Offline';
+      document.getElementById('uiConn').className = 'off';
+      log('Mất kết nối Web UI.');
+    };
+
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        const blob = new Blob([ev.data], { type: 'image/jpeg' });
+        const url = URL.createObjectURL(blob);
+        showCamera(url);
+        if (lastBlobUrl) setTimeout(() => URL.revokeObjectURL(lastBlobUrl), 400);
+        lastBlobUrl = url;
+        return;
+      }
+
+      const data = JSON.parse(ev.data);
+      if (data.type === 'robot_status') {
+        const el = document.getElementById('robotConn');
+        el.textContent = data.connected ? 'Online' : 'Offline';
+        el.className = data.connected ? 'ok' : 'off';
+        log(`Robot ${data.connected ? 'kết nối' : 'ngắt kết nối'}`);
+      } else if (data.type === 'camera_frame' && data.image) {
+        showCamera(data.image);
+      } else if (data.type === 'robot_message') {
+        log(`Robot: ${JSON.stringify(data.payload)}`);
+        try {
+          const txt = data.payload?.result?.content?.[0]?.text;
+          if (typeof txt === 'string' && txt.startsWith('{')) {
+            const info = JSON.parse(txt);
+            if (info.ip) document.getElementById('robotIp').textContent = info.ip;
+            if (typeof info.level === 'number') {
+              document.getElementById('robotBat').textContent = `${info.level}%`;
+            }
+          }
+        } catch (_) {}
+      } else {
+        log(JSON.stringify(data));
+      }
+    };
+  </script>
+</body>
+</html>
