@@ -1,0 +1,14 @@
+JSON
+{
+  "name": "desk-emoji-bot-server",
+  "version": "1.0.0",
+  "description": "WebSocket & HTTP server for Desk Emoji Bot",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}
