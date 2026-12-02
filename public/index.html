@@ -73,6 +73,29 @@
       overflow: hidden;
     }
     .cam-wrap img { width: 100%; height: 100%; object-fit: contain; display: none; }
+    .results {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 210px;
+      overflow-y: auto;
+      margin-bottom: 12px;
+    }
+    .track-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      background: #0e1526;
+      border: 1px solid #26365c;
+      border-radius: 8px;
+    }
+    .track-title {
+      font-size: 0.86rem;
+      line-height: 1.3;
+      word-break: break-word;
+    }
     pre {
       background: #090e1a;
       padding: 10px;
@@ -143,10 +166,12 @@
     <div class="box">
       <h2>Tìm & phát nhạc + Trim</h2>
       <div class="row">
-        <input id="query" type="text" placeholder="Tên bài hát..." />
-        <button class="primary" onclick="playMusic()">Phát</button>
+        <input id="query" type="text" placeholder="Nhập tên bài hát..." onkeydown="if(event.key==='Enter') searchSongs()" />
+        <button class="primary" onclick="searchSongs()">Tìm bài</button>
+        <button onclick="playDirectQuery()">Phát nhanh</button>
         <button class="danger" onclick="sendTool('self.otto.stop_web_music')">Tắt nhạc</button>
       </div>
+      <div id="searchResults" class="results"></div>
       <div class="row">
         <select id="trimType">
           <option value="body">body</option>
@@ -198,10 +223,52 @@
       });
     }
 
-    function playMusic() {
+    function playDirectQuery() {
       const q = document.getElementById('query').value.trim();
       if (!q) return log('Nhập tên bài hát trước.');
       sendTool('self.otto.play_search_music', { query: q });
+    }
+
+    function playSelectedTrack(track) {
+      const q = track.artists ? `${track.title} ${track.artists}` : track.title;
+      sendTool('self.otto.play_search_music', { query: q });
+    }
+
+    async function searchSongs() {
+      const q = document.getElementById('query').value.trim();
+      const box = document.getElementById('searchResults');
+      if (!q) return log('Nhập tên bài hát trước khi tìm.');
+
+      box.innerHTML = '<span style="color:#94a3b8;font-size:0.85rem;">Đang tìm bài hát...</span>';
+      try {
+        const resp = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+        const data = await resp.json();
+        if (!data.ok || !Array.isArray(data.tracks) || data.tracks.length === 0) {
+          box.innerHTML = '<span style="color:#f87171;font-size:0.85rem;">Không tìm thấy bài phù hợp.</span>';
+          return;
+        }
+
+        box.innerHTML = '';
+        data.tracks.slice(0, 10).forEach((track) => {
+          const item = document.createElement('div');
+          item.className = 'track-item';
+
+          const titleEl = document.createElement('span');
+          titleEl.className = 'track-title';
+          titleEl.textContent = track.artists ? `${track.title} — ${track.artists}` : track.title;
+
+          const btn = document.createElement('button');
+          btn.className = 'primary';
+          btn.textContent = 'Phát';
+          btn.onclick = () => playSelectedTrack(track);
+
+          item.appendChild(titleEl);
+          item.appendChild(btn);
+          box.appendChild(item);
+        });
+      } catch (err) {
+        box.innerHTML = `<span style="color:#f87171;font-size:0.85rem;">Lỗi tìm bài: ${err.message}</span>`;
+      }
     }
 
     function saveTrim() {
