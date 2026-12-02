@@ -188,4 +188,27 @@ server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server đang chạy tại http://localhost:${PORT}`);
     console.log(`- Endpoint cho ESP32-S3 : ws://<IP_MAY_CHU>:${PORT}/ws-robot`);
     console.log(`- Endpoint cho Web UI   : ws://<IP_MAY_CHU>:${PORT}/ws-ui`);
+    
+    const MUSIC_API_BASE = (process.env.MUSIC_API_URL || 'https://zingmp3-api-robot.vercel.app').replace(/\/+$/, '');
+
+app.get('/api/search', async (req, res) => {
+  const q = (req.query.q || '').trim();
+  if (!q) {
+    return res.status(400).json({ ok: false, error: 'Thiếu từ khoá tìm kiếm (q)' });
+  }
+  try {
+    const resp = await fetch(`${MUSIC_API_BASE}/api/search?q=${encodeURIComponent(q)}`);
+    const json = await resp.json();
+    const songsRaw = json?.data?.songs || [];
+    const tracks = songsRaw
+      .map((item) => ({
+        id: item.encodeId || item.id || '',
+        title: item.title || 'Không rõ tên bài',
+        artists: item.artistsNames || item.artists || ''
+      }))
+      .filter((t) => t.id || t.title);
+    return res.json({ ok: true, tracks });
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: 'Không gọi được API tìm nhạc: ' + err.message });
+  }
 });
