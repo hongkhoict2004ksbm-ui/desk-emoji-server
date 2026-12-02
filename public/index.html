@@ -338,3 +338,48 @@
     };
 
     ws.onclose = () => {
+      document.getElementById('uiConn').textContent = 'Offline';
+      document.getElementById('uiConn').className = 'off';
+      log('Mất kết nối Web UI.');
+    };
+
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        const blob = new Blob([ev.data], { type: 'image/jpeg' });
+        const url = URL.createObjectURL(blob);
+        showCamera(url);
+        if (lastBlobUrl) setTimeout(() => URL.revokeObjectURL(lastBlobUrl), 400);
+        lastBlobUrl = url;
+        return;
+      }
+
+      const data = JSON.parse(ev.data);
+      if (data.type === 'robot_status') {
+        const el = document.getElementById('robotConn');
+        el.textContent = data.connected ? 'Online' : 'Offline';
+        el.className = data.connected ? 'ok' : 'off';
+        log(`Robot ${data.connected ? 'kết nối' : 'ngắt kết nối'}`);
+      } else if (data.type === 'camera_frame' && data.image) {
+        showCamera(data.image);
+      } else if (data.type === 'robot_message') {
+        log(`Robot: ${JSON.stringify(data.payload)}`);
+        try {
+          const txt = data.payload?.result?.content?.[0]?.text;
+          if (typeof txt === 'string' && txt.startsWith('{')) {
+            const info = JSON.parse(txt);
+            if (info.ip) document.getElementById('robotIp').textContent = info.ip;
+            if (typeof info.level === 'number') {
+              document.getElementById('robotBat').textContent = `${info.level}%`;
+            }
+            if (typeof info.volume === 'number') {
+              updateVolumeDisplay(info.volume);
+            }
+          }
+        } catch (_) {}
+      } else {
+        log(JSON.stringify(data));
+      }
+    };
+  </script>
+</body>
+</html>
