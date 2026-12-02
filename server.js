@@ -1,0 +1,191 @@
+const path = require('path');
+const http = require('http');
+const express = require('express');
+const { WebSocketServer, WebSocket } = require('ws');
+
+const PORT = process.env.PORT || 3000;
+
+const app = express();
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
+
+const server = http.createServer(app);
+const wssRobot = new WebSocketServer({ noServer: true });
+const wssUi = new WebSocketServer({ noServer: true });
+
+let robotSocket = null;
+let rpcIdCounter = 1;
+
+function broadcastToUi(data, isBinary = false) {
+    wssUi.clients.forEach((client) => {
+        if (client.readyState === WebSocket.OPEN) {
+            if (isBinary) {
+                client.send(data, { binary: true });
+            } else {
+                client.send(JSON.stringify(data));
+            }
+        }
+    });
+}
+
+function sendToRobot(payload) {
+    if (!robotSocket || robotSocket.readyState !== WebSocket.OPEN) {
+        return { ok: false, error: 'Robot chưa kết nối tới máy chủ.' };
+    }
+    const raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    robotSocket.send(raw);
+    return { ok: true };
+}
+
+function callMcpTool(toolName, args = {}) {
+    const id = rpcIdCounter++;
+    const message = {
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: {
+            name: toolName,
+            arguments: args
+        }
+    };
+    return {
+        id,
+        sent: sendToRobot(message),
+        message
+    };
+}
+
+// Kiểm tra nhanh trạng thái server qua HTTP
+app.get('/api/status', (_req, res) => {
+    res.json({
+        robotConnected: Boolean(robotSocket && robotSocket.readyState === WebSocket.OPEN),
+        uiClients: wssUi.clients.size
+    });
+});
+
+// Gọi MCP tool qua HTTP POST (tiện khi test bằng curl hoặc script)
+app.post('/api/mcp', (req, res) => {
+    const { tool, arguments: args = {} } = req.body || {};
+    if (!tool) {
+        return res.status(400).json({ ok: false, error: 'Thiếu tên tool' });
+    }
+    return res.json(callMcpTool(tool, args));
+});
+
+// Nâng cấp kết nối HTTP -> WebSocket theo đường dẫn
+server.on('upgrade', (request, socket, head) => {
+    const cleanPath = (request.url || '').split('?')[0];
+
+    if (cleanPath === '/ws-robot') {
+        wssRobot.handleUpgrade(request, socket, head, (ws) => {
+            wssRobot.emit('connection', ws, request);
+        });
+    } else if (cleanPath === '/ws-ui') {
+        wssUi.handleUpgrade(request, socket, head, (ws) => {
+            wssUi.emit('connection', ws, request);
+        });
+    } else {
+        socket.destroy();
+    }
+});
+
+// Khi ESP32-S3 kết nối vào /ws-robot
+wssRobot.on('connection', (ws, req) => {
+    const ip = req.socket.remoteAddress;
+    console.log(`[ROBOT] Kết nối từ ${ip}`);
+    robotSocket = ws;
+
+    broadcastToUi({
+        type: 'robot_status',
+        connected: true,
+        ip,
+        timestamp: Date.now()
+    });
+
+    // Tự đồng bộ thông tin cơ bản sau khi kết nối
+    setTimeout(() => {
+        callMcpTool('self.otto.get_ip', {});
+        callMcpTool('self.battery.get_level', {});
+        callMcpTool('self.otto.get_trims', {});
+    }, 300);
+
+    ws.on('message', (data, isBinary) => {
+        if (isBinary) {
+            broadcastToUi(data, true);
+            return;
+        }
+
+        const text = data.toString('utf8');
+        try {
+            const parsed = JSON.parse(text);
+            if (parsed.type === 'camera_frame' && parsed.image) {
+                broadcastToUi({
+                    type: 'camera_frame',
+                    image: parsed.image,
+                    timestamp: Date.now()
+                });
+                return;
+            }
+            broadcastToUi({
+                type: 'robot_message',
+                payload: parsed,
+                timestamp: Date.now()
+            });
+        } catch (_err) {
+            broadcastToUi({
+                type: 'robot_log',
+                message: text,
+                timestamp: Date.now()
+            });
+        }
+    });
+
+    ws.on('close', () => {
+        console.log('[ROBOT] Ngắt kết nối');
+        if (robotSocket === ws) {
+            robotSocket = null;
+        }
+        broadcastToUi({
+            type: 'robot_status',
+            connected: false,
+            timestamp: Date.now()
+        });
+    });
+
+    ws.on('error', (err) => {
+        console.error('[ROBOT] Lỗi:', err.message);
+    });
+});
+
+// Khi trình duyệt mở giao diện và kết nối vào /ws-ui
+wssUi.on('connection', (ws) => {
+    console.log('[UI] Trình duyệt kết nối');
+    ws.send(JSON.stringify({
+        type: 'robot_status',
+        connected: Boolean(robotSocket && robotSocket.readyState === WebSocket.OPEN),
+        timestamp: Date.now()
+    }));
+
+    ws.on('message', (raw) => {
+        try {
+            const msg = JSON.parse(raw.toString('utf8'));
+            if (msg.type === 'mcp_call') {
+                const res = callMcpTool(msg.tool, msg.arguments || {});
+                if (!res.sent.ok) {
+                    ws.send(JSON.stringify({ type: 'error', message: res.sent.error }));
+                }
+            }
+        } catch (err) {
+            ws.send(JSON.stringify({
+                type: 'error',
+                message: 'JSON không hợp lệ: ' + err.message
+            }));
+        }
+    });
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server đang chạy tại http://localhost:${PORT}`);
+    console.log(`- Endpoint cho ESP32-S3 : ws://<IP_MAY_CHU>:${PORT}/ws-robot`);
+    console.log(`- Endpoint cho Web UI   : ws://<IP_MAY_CHU>:${PORT}/ws-ui`);
+});
