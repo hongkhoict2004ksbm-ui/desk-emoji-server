@@ -16,6 +16,7 @@ const wssUi = new WebSocketServer({ noServer: true });
 
 let robotSocket = null;
 let rpcIdCounter = 1;
+let cameraStreamingEnabled = true;
 
 function broadcastToUi(data, isBinary = false) {
     wssUi.clients.forEach((client) => {
@@ -36,6 +37,19 @@ function sendToRobot(payload) {
     const raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
     robotSocket.send(raw);
     return { ok: true };
+}
+
+function sendCameraControlToRobot(enabled) {
+    cameraStreamingEnabled = Boolean(enabled);
+    broadcastToUi({
+        type: 'camera_state',
+        enabled: cameraStreamingEnabled,
+        timestamp: Date.now()
+    });
+    return sendToRobot({
+        type: 'camera_control',
+        enabled: cameraStreamingEnabled
+    });
 }
 
 function callMcpTool(toolName, args = {}) {
@@ -60,6 +74,7 @@ function callMcpTool(toolName, args = {}) {
 app.get('/api/status', (_req, res) => {
     res.json({
         robotConnected: Boolean(robotSocket && robotSocket.readyState === WebSocket.OPEN),
+        cameraEnabled: cameraStreamingEnabled,
         uiClients: wssUi.clients.size
     });
 });
@@ -85,6 +100,20 @@ app.get('/api/search', async (req, res) => {
     } catch (err) {
         return res.status(502).json({ ok: false, error: 'Không gọi được API tìm nhạc: ' + err.message });
     }
+});
+
+// Bật / tắt luồng camera qua HTTP POST (tiện test nhanh)
+app.post('/api/camera', (req, res) => {
+    const { enabled } = req.body || {};
+    if (typeof enabled !== 'boolean') {
+        return res.status(400).json({ ok: false, error: 'Thiếu tham số boolean "enabled"' });
+    }
+    const sent = sendCameraControlToRobot(enabled);
+    return res.json({
+        ok: sent.ok,
+        enabled: cameraStreamingEnabled,
+        error: sent.error
+    });
 });
 
 // Gọi MCP tool qua HTTP POST (tiện khi test bằng curl hoặc script)
@@ -122,20 +151,27 @@ wssRobot.on('connection', (ws, req) => {
     broadcastToUi({
         type: 'robot_status',
         connected: true,
+        cameraEnabled: cameraStreamingEnabled,
         ip,
         timestamp: Date.now()
     });
 
-    // Tự đồng bộ thông tin cơ bản sau khi kết nối
+    // Tự đồng bộ thông tin cơ bản và trạng thái camera sau khi kết nối
     setTimeout(() => {
         callMcpTool('self.otto.get_ip', {});
         callMcpTool('self.battery.get_level', {});
         callMcpTool('self.otto.get_trims', {});
+        sendToRobot({
+            type: 'camera_control',
+            enabled: cameraStreamingEnabled
+        });
     }, 300);
 
     ws.on('message', (data, isBinary) => {
         if (isBinary) {
-            broadcastToUi(data, true);
+            if (cameraStreamingEnabled) {
+                broadcastToUi(data, true);
+            }
             return;
         }
 
@@ -143,11 +179,13 @@ wssRobot.on('connection', (ws, req) => {
         try {
             const parsed = JSON.parse(text);
             if (parsed.type === 'camera_frame' && parsed.image) {
-                broadcastToUi({
-                    type: 'camera_frame',
-                    image: parsed.image,
-                    timestamp: Date.now()
-                });
+                if (cameraStreamingEnabled) {
+                    broadcastToUi({
+                        type: 'camera_frame',
+                        image: parsed.image,
+                        timestamp: Date.now()
+                    });
+                }
                 return;
             }
             broadcastToUi({
@@ -172,6 +210,7 @@ wssRobot.on('connection', (ws, req) => {
         broadcastToUi({
             type: 'robot_status',
             connected: false,
+            cameraEnabled: cameraStreamingEnabled,
             timestamp: Date.now()
         });
     });
@@ -187,6 +226,7 @@ wssUi.on('connection', (ws) => {
     ws.send(JSON.stringify({
         type: 'robot_status',
         connected: Boolean(robotSocket && robotSocket.readyState === WebSocket.OPEN),
+        cameraEnabled: cameraStreamingEnabled,
         timestamp: Date.now()
     }));
 
@@ -197,6 +237,11 @@ wssUi.on('connection', (ws) => {
                 const res = callMcpTool(msg.tool, msg.arguments || {});
                 if (!res.sent.ok) {
                     ws.send(JSON.stringify({ type: 'error', message: res.sent.error }));
+                }
+            } else if (msg.type === 'camera_control') {
+                const sent = sendCameraControlToRobot(msg.enabled);
+                if (!sent.ok) {
+                    ws.send(JSON.stringify({ type: 'error', message: sent.error }));
                 }
             }
         } catch (err) {
