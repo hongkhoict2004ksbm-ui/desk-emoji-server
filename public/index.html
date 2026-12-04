@@ -3,204 +3,481 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Desk Emoji Bot — Điều khiển</title>
+  <title>Desk Emoji Bot — Bảng điều khiển</title>
   <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #131c31;
+      --panel-alt: #0e1628;
+      --border: #243354;
+      --text: #eef3ff;
+      --muted: #93a4c7;
+      --accent: #38bdf8;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #ef4444;
+      --danger-bg: #7f1d1d;
+    }
+
+    * { box-sizing: border-box; }
+
     body {
       margin: 0;
       padding: 16px;
-      background: #0d1322;
-      color: #eef3ff;
-      font-family: system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #162342 0%, var(--bg) 52%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     }
+
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+    }
+
     .topbar {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 10px;
-      background: #17213a;
-      padding: 12px 16px;
-      border-radius: 10px;
+      gap: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 14px 18px;
+      border-radius: 14px;
       margin-bottom: 16px;
     }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 12px var(--accent);
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.08rem;
+      letter-spacing: 0.2px;
+    }
+
+    .brand span {
+      display: block;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      font-size: 0.82rem;
+    }
+
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      grid-template-columns: repeat(12, 1fr);
       gap: 16px;
     }
-    .box {
-      background: #17213a;
-      border-radius: 10px;
-      padding: 14px;
+
+    .col-4 { grid-column: span 4; }
+    .col-6 { grid-column: span 6; }
+    .col-8 { grid-column: span 8; }
+    .col-12 { grid-column: span 12; }
+
+    @media (max-width: 1080px) {
+      .col-4, .col-6, .col-8 { grid-column: span 12; }
     }
-    h2 {
-      margin: 0 0 10px;
-      font-size: 1rem;
-      color: #4be8ff;
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
     }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      border-bottom: 1px solid rgba(36, 51, 84, 0.7);
+      padding-bottom: 10px;
+    }
+
+    .card-header h2 {
+      margin: 0;
+      font-size: 0.98rem;
+      color: var(--accent);
+    }
+
+    .sub-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
     .row {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin-bottom: 10px;
       align-items: center;
     }
-    input, select, button {
-      padding: 8px 10px;
-      border-radius: 8px;
-      border: 1px solid #2d3e68;
-      background: #0e1526;
-      color: #eef3ff;
-      font-size: 0.9rem;
+
+    .section-title {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      margin-top: 2px;
     }
-    input[type="text"] { flex: 1; min-width: 140px; }
-    input[type="number"] { width: 78px; }
+
+    input, select, button {
+      padding: 8px 11px;
+      border-radius: 9px;
+      border: 1px solid #2d3f69;
+      background: var(--panel-alt);
+      color: var(--text);
+      font-size: 0.88rem;
+    }
+
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    input[type="text"], input[type="password"] {
+      flex: 1;
+      min-width: 150px;
+    }
+
+    input[type="number"] {
+      width: 78px;
+    }
+
     input[type="range"] {
       flex: 1;
-      min-width: 110px;
+      min-width: 120px;
       padding: 0;
-      accent-color: #2563eb;
+      accent-color: var(--primary);
       cursor: pointer;
     }
-    button { cursor: pointer; background: #22335c; }
-    button:hover { background: #2d4378; }
-    button.primary { background: #2563eb; border-color: #2563eb; font-weight: 600; }
-    button.danger { background: #7f1d1d; border-color: #ef4444; }
+
+    button {
+      cursor: pointer;
+      background: #1e2d4f;
+      transition: background 0.15s ease, transform 0.05s ease;
+    }
+
+    button:hover { background: #293d6b; }
+    button:active { transform: translateY(1px); }
+
+    button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      font-weight: 600;
+    }
+
+    button.primary:hover { background: var(--primary-hover); }
+
+    button.danger {
+      background: var(--danger-bg);
+      border-color: var(--danger);
+    }
+
+    button.active-tab {
+      background: var(--primary);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+
     .cam-wrap {
       width: 100%;
-      max-width: 300px;
+      max-width: 310px;
       aspect-ratio: 1 / 1;
-      margin: 0 auto 10px;
-      background: #080c16;
-      border: 1px dashed #2d3e68;
-      border-radius: 8px;
+      margin: 0 auto;
+      background: #070b14;
+      border: 1px dashed #2d3f69;
+      border-radius: 12px;
       display: flex;
       align-items: center;
       justify-content: center;
       overflow: hidden;
     }
-    .cam-wrap img { width: 100%; height: 100%; object-fit: contain; display: none; }
-    .results {
+
+    .cam-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+
+    .now-playing {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.86rem;
+    }
+
+    .list-box {
       display: flex;
       flex-direction: column;
       gap: 6px;
       max-height: 210px;
       overflow-y: auto;
-      margin-bottom: 12px;
     }
+
     .track-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 8px;
       padding: 7px 10px;
-      background: #0e1526;
+      background: var(--panel-alt);
       border: 1px solid #26365c;
-      border-radius: 8px;
+      border-radius: 9px;
     }
+
     .track-title {
-      font-size: 0.86rem;
-      line-height: 1.3;
+      font-size: 0.85rem;
+      line-height: 1.35;
       word-break: break-word;
     }
+
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(74px, 1fr));
+      gap: 8px;
+      max-width: 280px;
+    }
+
+    .dpad .empty { visibility: hidden; }
+
     pre {
-      background: #090e1a;
-      padding: 10px;
-      border-radius: 8px;
-      height: 180px;
+      background: #080d18;
+      border: 1px solid var(--border);
+      padding: 10px 12px;
+      border-radius: 10px;
+      height: 220px;
       overflow-y: auto;
       font-size: 0.8rem;
+      line-height: 1.45;
       margin: 0;
       white-space: pre-wrap;
     }
-    .ok { color: #34d399; font-weight: 600; }
+
+    .ok { color: var(--ok); font-weight: 600; }
+    .warn { color: var(--warn); font-weight: 600; }
     .off { color: #f87171; font-weight: 600; }
   </style>
 </head>
 <body>
-  <div class="topbar">
-    <strong>Desk Emoji Bot Server</strong>
-    <div class="row" style="margin:0;">
-      <span>UI: <strong id="uiConn" class="off">Offline</strong></span>
-      <span>Robot: <strong id="robotConn" class="off">Offline</strong></span>
-      <span>IP: <strong id="robotIp">--</strong></span>
-      <span>Pin: <strong id="robotBat">--</strong></span>
-      <button onclick="syncStatus()">Cập nhật</button>
-    </div>
-  </div>
+  <div class="container">
+    <!-- TOPBAR -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>Desk Emoji Bot — Trung tâm điều khiển</h1>
+          <span>ESP32-S3 • 2 Servo • TTP223 Touch • Streaming Audio & Camera</span>
+        </div>
+      </div>
 
-  <div class="grid">
-    <div class="box">
-      <h2>Camera</h2>
-      <div class="cam-wrap">
-        <img id="camView" alt="Camera" />
-        <span id="camHint" style="color:#94a3b8;font-size:0.85rem;padding:8px;text-align:center;">
-          Đang chờ ảnh camera từ robot...
-        </span>
-      </div>
-      <div>FPS: <strong id="camFps">0</strong></div>
-    </div>
-
-    <div class="box">
-      <h2>Chuyển động & biểu cảm</h2>
-      <div class="row">
-        <label>Steps <input id="steps" type="number" min="1" max="10" value="2" /></label>
-        <label>Speed <input id="speed" type="number" min="100" max="2000" step="50" value="500" /></label>
-        <label>Amount <input id="amount" type="number" min="10" max="60" value="30" /></label>
-      </div>
-      <div class="row">
-        <button class="primary" onclick="action('nod')">Gật đầu</button>
-        <button onclick="action('shake_head')">Lắc đầu</button>
-        <button onclick="action('happy_swing')">Vui vẻ</button>
-        <button onclick="action('look_around')">Quan sát</button>
-      </div>
-      <div class="row">
-        <button onclick="action('think')">Suy nghĩ</button>
-        <button onclick="action('confused')">Ngơ ngác</button>
-        <button onclick="action('sleepy')">Buồn ngủ</button>
-        <button onclick="action('wake_up')">Thức giấc</button>
-      </div>
-      <div class="row">
-        <button onclick="action('look_left')">Trái</button>
-        <button onclick="action('look_right')">Phải</button>
-        <button onclick="action('look_up')">Lên</button>
-        <button onclick="action('look_down')">Xuống</button>
-        <button onclick="action('home')">Home</button>
-        <button class="danger" onclick="sendTool('self.otto.stop')">Dừng</button>
+      <div class="status-bar">
+        <div class="pill">UI: <strong id="uiConn" class="off">Offline</strong></div>
+        <div class="pill">Robot: <strong id="robotConn" class="off">Offline</strong></div>
+        <div class="pill">Trạng thái: <strong id="robotState" class="warn">--</strong></div>
+        <div class="pill">IP: <strong id="robotIp">--</strong></div>
+        <div class="pill">Pin: <strong id="robotBat">--</strong></div>
+        <div class="pill">Loa: <strong id="topVol">60%</strong></div>
+        <button class="primary" onclick="syncStatus()">Đồng bộ</button>
       </div>
     </div>
 
-    <div class="box">
-      <h2>Tìm & phát nhạc + Âm lượng + Trim</h2>
-      <div class="row">
-        <input id="query" type="text" placeholder="Nhập tên bài hát..." onkeydown="if(event.key==='Enter') searchSongs()" />
-        <button class="primary" onclick="searchSongs()">Tìm bài</button>
-        <button onclick="playDirectQuery()">Phát nhanh</button>
-        <button class="danger" onclick="sendTool('self.otto.stop_web_music')">Tắt nhạc</button>
-      </div>
-      <div id="searchResults" class="results"></div>
-      <div class="row">
-        <span>Âm lượng: <strong id="volVal">60</strong>%</span>
-        <button onclick="changeVolume(-10)">- Giảm</button>
-        <button onclick="changeVolume(10)">+ Tăng</button>
-        <button onclick="setVolume(0)">Tắt tiếng</button>
-        <input id="volSlider" type="range" min="0" max="100" step="5" value="70" oninput="previewVolume(this.value)" onchange="setVolume(this.value)" />
-      </div>
-      <div class="row">
-        <select id="trimType">
-          <option value="body">body</option>
-          <option value="head">head</option>
-        </select>
-        <input id="trimVal" type="number" min="-30" max="30" value="0" />
-        <button onclick="saveTrim()">Lưu Trim</button>
-        <button onclick="sendTool('self.otto.get_trims')">Xem Trim</button>
-      </div>
-    </div>
+    <div class="grid">
+      <!-- CỘT CAMERA -->
+      <div class="card col-4">
+        <div class="card-header">
+          <h2>Camera trực tiếp</h2>
+          <span class="sub-label">FPS: <strong id="camFps">0</strong></span>
+        </div>
 
-    <div class="box">
-      <h2>Log</h2>
-      <div class="row"><button onclick="document.getElementById('log').textContent=''">Xoá log</button></div>
-      <pre id="log"></pre>
+        <div class="cam-wrap">
+          <img id="camView" alt="Camera" />
+          <span id="camHint" style="color:#94a3b8;font-size:0.84rem;padding:12px;text-align:center;">
+            Đang chờ khung hình camera từ ESP32-S3...
+          </span>
+        </div>
+
+        <div class="row" style="justify-content:space-between;">
+          <span class="sub-label">Luồng ảnh: <strong id="camState" class="ok">Đang bật</strong></span>
+          <div class="row" style="margin:0;">
+            <button id="btnToggleCam" onclick="toggleCamera()">Tắt cam</button>
+            <button onclick="snapshotCamera()">Chụp ảnh</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- CỘT CHUYỂN ĐỘNG & BIỂU CẢM -->
+      <div class="card col-8">
+        <div class="card-header">
+          <h2>Chuyển động, Biểu cảm & Cân chỉnh Servo</h2>
+          <span class="sub-label">Điều khiển trực tiếp qua MCP</span>
+        </div>
+
+        <div class="row">
+          <label>Steps <input id="steps" type="number" min="1" max="10" value="2" /></label>
+          <label>Speed <input id="speed" type="number" min="100" max="2000" step="50" value="500" /></label>
+          <label>Amount <input id="amount" type="number" min="10" max="60" value="30" /></label>
+          <button onclick="applyPreset(2, 450, 30)">Preset Nhanh</button>
+          <button onclick="applyPreset(2, 850, 25)">Preset Nhẹ nhàng</button>
+          <button class="danger" onclick="sendTool('self.otto.stop')">Dừng khẩn cấp</button>
+        </div>
+
+        <div class="section-title">Biểu cảm tương tác</div>
+        <div class="row">
+          <button class="primary" onclick="action('nod')">Gật đầu</button>
+          <button class="primary" onclick="action('shake_head')">Lắc đầu</button>
+          <button class="primary" onclick="action('happy_swing')">Vui vẻ</button>
+          <button onclick="action('look_around')">Quan sát</button>
+          <button onclick="action('think')">Suy nghĩ</button>
+          <button onclick="action('confused')">Ngơ ngác</button>
+          <button onclick="action('sleepy')">Buồn ngủ</button>
+          <button onclick="action('wake_up')">Thức giấc</button>
+        </div>
+
+        <div class="row" style="align-items:flex-start; justify-content:space-between;">
+          <div>
+            <div class="section-title" style="margin-bottom:8px;">Điều hướng góc nhìn</div>
+            <div class="dpad">
+              <div class="empty"></div>
+              <button onclick="action('look_up')">Lên</button>
+              <div class="empty"></div>
+              <button onclick="action('look_left')">Trái</button>
+              <button class="primary" onclick="action('home')">Home</button>
+              <button onclick="action('look_right')">Phải</button>
+              <div class="empty"></div>
+              <button onclick="action('look_down')">Xuống</button>
+              <div class="empty"></div>
+            </div>
+          </div>
+
+          <div style="flex:1; min-width:250px;">
+            <div class="section-title" style="margin-bottom:8px;">Hiệu chỉnh góc lệch (Trim NVS)</div>
+            <div class="row">
+              <select id="trimType">
+                <option value="body">Thân (body)</option>
+                <option value="head">Đầu (head)</option>
+              </select>
+              <input id="trimVal" type="number" min="-30" max="30" value="0" />
+              <button class="primary" onclick="saveTrim()">Lưu Trim</button>
+              <button onclick="sendTool('self.otto.get_trims')">Đọc Trim</button>
+            </div>
+            <div class="sub-label" id="trimInfo">Giá trị hiện tại: body = --, head = --</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CỘT NHẠC & ÂM THANH -->
+      <div class="card col-6">
+        <div class="card-header">
+          <h2>Trình phát nhạc trực tuyến & Âm lượng</h2>
+          <span class="sub-label">Cảm biến chạm TTP223 để ngắt & thoại</span>
+        </div>
+
+        <div class="now-playing">
+          <div>
+            <div class="sub-label">Đang phát / Gần nhất</div>
+            <strong id="nowPlayingText">Chưa phát bài nào</strong>
+          </div>
+          <div class="row" style="margin:0;">
+            <button onclick="playNextFromHistory()">Bài kế</button>
+            <button class="danger" onclick="stopMusic()">Tắt nhạc</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <input id="query" type="text" placeholder="Nhập tên bài hát, ca sĩ hoặc liên khúc..." onkeydown="if(event.key==='Enter') searchSongs()" />
+          <button class="primary" onclick="searchSongs()">Tìm bài</button>
+          <button onclick="playDirectQuery()">Phát ngay</button>
+        </div>
+
+        <div class="section-title">Kết quả tìm kiếm</div>
+        <div id="searchResults" class="list-box">
+          <span class="sub-label">Nhập từ khóa và bấm "Tìm bài" để chọn từ danh sách.</span>
+        </div>
+
+        <div class="section-title">Âm lượng loa (Lưu NVS)</div>
+        <div class="row">
+          <span>Mức: <strong id="volVal">60</strong>%</span>
+          <button onclick="changeVolume(-10)">-10%</button>
+          <button onclick="changeVolume(10)">+10%</button>
+          <button onclick="setVolume(0)">Tắt tiếng</button>
+          <input id="volSlider" type="range" min="0" max="100" step="5" value="60" oninput="previewVolume(this.value)" onchange="setVolume(this.value)" />
+        </div>
+
+        <details>
+          <summary class="sub-label" style="cursor:pointer;">Cấu hình nguồn API nhạc trên Robot (tùy chọn)</summary>
+          <div class="row" style="margin-top:8px;">
+            <input id="musicApiUrl" type="text" placeholder="https://zingmp3-api-robot.vercel.app" />
+            <input id="musicApiKey" type="password" placeholder="API Key (nếu có)" />
+            <button onclick="saveMusicApi()">Lưu API</button>
+          </div>
+        </details>
+      </div>
+
+      <!-- CỘT LỊCH SỬ PHÁT NHANH & LOG -->
+      <div class="card col-6">
+        <div class="card-header">
+          <h2>Lịch sử phát nhanh & Nhật ký hệ thống</h2>
+          <div class="row" style="margin:0;">
+            <button onclick="clearHistory()">Xoá lịch sử</button>
+            <button onclick="clearLogs()">Xoá log</button>
+          </div>
+        </div>
+
+        <div class="section-title">Phát lại nhanh (Lưu trên trình duyệt)</div>
+        <div id="historyList" class="list-box" style="max-height:125px;"></div>
+
+        <div class="row" style="justify-content:space-between;">
+          <div class="row" style="margin:0;">
+            <button id="fltAll" class="active-tab" onclick="setLogFilter('ALL')">Tất cả</button>
+            <button id="fltRobot" onclick="setLogFilter('ROBOT')">Robot</button>
+            <button id="fltMusic" onclick="setLogFilter('MUSIC')">Nhạc</button>
+            <button id="fltErr" onclick="setLogFilter('ERR')">Lỗi</button>
+          </div>
+          <span class="sub-label" id="logCount">0 dòng</span>
+        </div>
+
+        <pre id="log"></pre>
+      </div>
     </div>
   </div>
 
@@ -212,28 +489,94 @@
     let fpsCount = 0;
     let lastBlobUrl = null;
     let currentVolume = 60;
+    let cameraEnabled = true;
+    let logFilter = 'ALL';
+    const logEntries = [];
+    const HISTORY_KEY = 'desk_emoji_music_history_v1';
+    let musicHistory = loadHistory();
+    let currentHistoryIndex = -1;
 
     setInterval(() => {
       document.getElementById('camFps').textContent = String(fpsCount);
       fpsCount = 0;
     }, 1000);
 
-    function log(msg) {
+    function classifyLog(msg) {
+      const lower = msg.toLowerCase();
+      if (lower.includes('lỗi') || lower.includes('error') || lower.includes('mất kết nối') || lower.includes('offline')) {
+        return 'ERR';
+      }
+      if (lower.includes('music') || lower.includes('nhạc') || lower.includes('volume') || lower.includes('âm lượng')) {
+        return 'MUSIC';
+      }
+      if (lower.includes('robot') || lower.includes('otto') || lower.includes('trim') || lower.includes('battery')) {
+        return 'ROBOT';
+      }
+      return 'SYS';
+    }
+
+    function renderLogs() {
       const el = document.getElementById('log');
-      el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+      const filtered = logFilter === 'ALL'
+        ? logEntries
+        : logEntries.filter((item) => item.tag === logFilter);
+      el.textContent = filtered.map((item) => item.line).join('\n') + (filtered.length ? '\n' : '');
       el.scrollTop = el.scrollHeight;
+      document.getElementById('logCount').textContent = `${filtered.length} dòng`;
+    }
+
+    function setLogFilter(filter) {
+      logFilter = filter;
+      ['fltAll', 'fltRobot', 'fltMusic', 'fltErr'].forEach((id) => {
+        document.getElementById(id).classList.remove('active-tab');
+      });
+      const map = { ALL: 'fltAll', ROBOT: 'fltRobot', MUSIC: 'fltMusic', ERR: 'fltErr' };
+      document.getElementById(map[filter]).classList.add('active-tab');
+      renderLogs();
+    }
+
+    function log(msg) {
+      const line = `[${new Date().toLocaleTimeString()}] ${msg}`;
+      logEntries.push({ tag: classifyLog(msg), line });
+      if (logEntries.length > 250) logEntries.shift();
+      renderLogs();
+    }
+
+    function clearLogs() {
+      logEntries.length = 0;
+      renderLogs();
     }
 
     function sendTool(tool, args = {}) {
-      if (ws.readyState !== WebSocket.OPEN) return log('Chưa kết nối tới server.');
+      if (ws.readyState !== WebSocket.OPEN) {
+        log('Lỗi: Chưa kết nối tới máy chủ WebSocket.');
+        return;
+      }
       ws.send(JSON.stringify({ type: 'mcp_call', tool, arguments: args }));
       log(`-> ${tool} ${JSON.stringify(args)}`);
+    }
+
+    function applyPreset(steps, speed, amount) {
+      document.getElementById('steps').value = String(steps);
+      document.getElementById('speed').value = String(speed);
+      document.getElementById('amount').value = String(amount);
+      log(`Đã chọn preset: steps=${steps}, speed=${speed}, amount=${amount}`);
+    }
+
+    function action(name) {
+      sendTool('self.otto.action', {
+        action: name,
+        steps: Number(document.getElementById('steps').value) || 2,
+        speed: Number(document.getElementById('speed').value) || 500,
+        amount: Number(document.getElementById('amount').value) || 30
+      });
     }
 
     function updateVolumeDisplay(val) {
       const clamped = Math.max(0, Math.min(100, Number(val) || 0));
       currentVolume = clamped;
       document.getElementById('volVal').textContent = String(clamped);
+      document.getElementById('topVol').textContent = `${clamped}%`;
       document.getElementById('volSlider').value = String(clamped);
       return clamped;
     }
@@ -252,37 +595,108 @@
       setVolume(currentVolume + delta);
     }
 
-    function action(name) {
-      sendTool('self.otto.action', {
-        action: name,
-        steps: Number(document.getElementById('steps').value) || 2,
-        speed: Number(document.getElementById('speed').value) || 500,
-        amount: Number(document.getElementById('amount').value) || 30
+    function loadHistory() {
+      try {
+        const raw = localStorage.getItem(HISTORY_KEY);
+        const parsed = JSON.parse(raw || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function saveHistory() {
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(musicHistory.slice(0, 15)));
+      } catch (_) {}
+    }
+
+    function addToHistory(label, query) {
+      musicHistory = musicHistory.filter((item) => item.query !== query);
+      musicHistory.unshift({ label, query });
+      if (musicHistory.length > 15) musicHistory.pop();
+      currentHistoryIndex = 0;
+      saveHistory();
+      renderHistory();
+    }
+
+    function renderHistory() {
+      const box = document.getElementById('historyList');
+      if (!musicHistory.length) {
+        box.innerHTML = '<span class="sub-label">Chưa có lịch sử phát bài nào.</span>';
+        return;
+      }
+      box.innerHTML = '';
+      musicHistory.forEach((item, idx) => {
+        const row = document.createElement('div');
+        row.className = 'track-item';
+
+        const title = document.createElement('span');
+        title.className = 'track-title';
+        title.textContent = item.label;
+
+        const btn = document.createElement('button');
+        btn.className = 'primary';
+        btn.textContent = 'Phát lại';
+        btn.onclick = () => {
+          currentHistoryIndex = idx;
+          startMusicQuery(item.label, item.query);
+        };
+
+        row.appendChild(title);
+        row.appendChild(btn);
+        box.appendChild(row);
       });
+    }
+
+    function clearHistory() {
+      musicHistory = [];
+      currentHistoryIndex = -1;
+      saveHistory();
+      renderHistory();
+    }
+
+    function startMusicQuery(label, query) {
+      document.getElementById('nowPlayingText').textContent = label;
+      addToHistory(label, query);
+      sendTool('self.otto.play_search_music', { query });
     }
 
     function playDirectQuery() {
       const q = document.getElementById('query').value.trim();
-      if (!q) return log('Nhập tên bài hát trước.');
-      sendTool('self.otto.play_search_music', { query: q });
+      if (!q) return log('Lỗi: Vui lòng nhập tên bài hát trước.');
+      startMusicQuery(q, q);
     }
 
     function playSelectedTrack(track) {
+      const label = track.artists ? `${track.title} — ${track.artists}` : track.title;
       const q = track.artists ? `${track.title} ${track.artists}` : track.title;
-      sendTool('self.otto.play_search_music', { query: q });
+      startMusicQuery(label, q);
+    }
+
+    function playNextFromHistory() {
+      if (!musicHistory.length) return log('Danh sách lịch sử phát đang trống.');
+      currentHistoryIndex = (currentHistoryIndex + 1) % musicHistory.length;
+      const next = musicHistory[currentHistoryIndex];
+      startMusicQuery(next.label, next.query);
+    }
+
+    function stopMusic() {
+      document.getElementById('nowPlayingText').textContent = 'Đã dừng phát nhạc';
+      sendTool('self.otto.stop_web_music');
     }
 
     async function searchSongs() {
       const q = document.getElementById('query').value.trim();
       const box = document.getElementById('searchResults');
-      if (!q) return log('Nhập tên bài hát trước khi tìm.');
+      if (!q) return log('Lỗi: Nhập tên bài hát trước khi tìm.');
 
-      box.innerHTML = '<span style="color:#94a3b8;font-size:0.85rem;">Đang tìm bài hát...</span>';
+      box.innerHTML = '<span class="sub-label">Đang tìm kiếm bài hát...</span>';
       try {
         const resp = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
         const data = await resp.json();
         if (!data.ok || !Array.isArray(data.tracks) || data.tracks.length === 0) {
-          box.innerHTML = '<span style="color:#f87171;font-size:0.85rem;">Không tìm thấy bài phù hợp.</span>';
+          box.innerHTML = '<span class="off">Không tìm thấy bài hát phù hợp.</span>';
           return;
         }
 
@@ -305,7 +719,7 @@
           box.appendChild(item);
         });
       } catch (err) {
-        box.innerHTML = `<span style="color:#f87171;font-size:0.85rem;">Lỗi tìm bài: ${err.message}</span>`;
+        box.innerHTML = `<span class="off">Lỗi tìm bài: ${err.message}</span>`;
       }
     }
 
@@ -316,13 +730,68 @@
       });
     }
 
+    function saveMusicApi() {
+      const url = document.getElementById('musicApiUrl').value.trim();
+      const api_key = document.getElementById('musicApiKey').value.trim();
+      if (!url) return log('Lỗi: Nhập địa chỉ API nhạc trước khi lưu.');
+      sendTool('self.otto.set_zing_api_url', { url, api_key });
+    }
+
     function syncStatus() {
+      sendTool('self.otto.get_status');
       sendTool('self.otto.get_ip');
       sendTool('self.battery.get_level');
       sendTool('self.otto.get_trims');
     }
 
+    function setCameraUiState(enabled) {
+      cameraEnabled = Boolean(enabled);
+      const stateEl = document.getElementById('camState');
+      const btnEl = document.getElementById('btnToggleCam');
+      const hintEl = document.getElementById('camHint');
+      const imgEl = document.getElementById('camView');
+
+      stateEl.textContent = cameraEnabled ? 'Đang bật' : 'Đã tắt';
+      stateEl.className = cameraEnabled ? 'ok' : 'off';
+      btnEl.textContent = cameraEnabled ? 'Tắt cam' : 'Bật cam';
+
+      if (!cameraEnabled) {
+        imgEl.style.display = 'none';
+        hintEl.textContent = 'Luồng camera đang tắt để tiết kiệm tài nguyên.';
+        hintEl.style.display = 'block';
+        fpsCount = 0;
+        document.getElementById('camFps').textContent = '0';
+      } else if (!imgEl.src) {
+        hintEl.textContent = 'Đang chờ khung hình camera từ ESP32-S3...';
+        hintEl.style.display = 'block';
+      }
+    }
+
+    function toggleCamera() {
+      const nextState = !cameraEnabled;
+      setCameraUiState(nextState);
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'camera_control', enabled: nextState }));
+        log(`-> camera_control ${JSON.stringify({ enabled: nextState })}`);
+      } else {
+        log('Lỗi: Chưa kết nối tới máy chủ WebSocket.');
+      }
+    }
+
+    function snapshotCamera() {
+      const img = document.getElementById('camView');
+      if (!img.src || img.style.display === 'none') {
+        return log('Lỗi: Chưa có khung hình camera nào để chụp.');
+      }
+      const link = document.createElement('a');
+      link.href = img.src;
+      link.download = `desk-emoji-cam-${Date.now()}.jpg`;
+      link.click();
+      log('Đã tải xuống ảnh chụp từ camera.');
+    }
+
     function showCamera(src) {
+      if (!cameraEnabled) return;
       const img = document.getElementById('camView');
       const hint = document.getElementById('camHint');
       img.src = src;
@@ -354,25 +823,45 @@
       }
 
       const data = JSON.parse(ev.data);
+      if (typeof data.cameraEnabled === 'boolean') {
+        setCameraUiState(data.cameraEnabled);
+      }
+
       if (data.type === 'robot_status') {
         const el = document.getElementById('robotConn');
         el.textContent = data.connected ? 'Online' : 'Offline';
         el.className = data.connected ? 'ok' : 'off';
+        if (!data.connected) {
+          document.getElementById('robotState').textContent = 'Offline';
+          document.getElementById('robotState').className = 'off';
+        }
         log(`Robot ${data.connected ? 'kết nối' : 'ngắt kết nối'}`);
+      } else if (data.type === 'camera_state') {
+        setCameraUiState(data.enabled);
       } else if (data.type === 'camera_frame' && data.image) {
         showCamera(data.image);
       } else if (data.type === 'robot_message') {
         log(`Robot: ${JSON.stringify(data.payload)}`);
         try {
           const txt = data.payload?.result?.content?.[0]?.text;
-          if (typeof txt === 'string' && txt.startsWith('{')) {
-            const info = JSON.parse(txt);
-            if (info.ip) document.getElementById('robotIp').textContent = info.ip;
-            if (typeof info.level === 'number') {
-              document.getElementById('robotBat').textContent = `${info.level}%`;
-            }
-            if (typeof info.volume === 'number') {
-              updateVolumeDisplay(info.volume);
+          if (typeof txt === 'string') {
+            if (txt === 'idle' || txt === 'moving') {
+              const stEl = document.getElementById('robotState');
+              stEl.textContent = txt === 'moving' ? 'Đang chuyển động' : 'Sẵn sàng (Idle)';
+              stEl.className = txt === 'moving' ? 'warn' : 'ok';
+            } else if (txt.startsWith('{')) {
+              const info = JSON.parse(txt);
+              if (info.ip) document.getElementById('robotIp').textContent = info.ip;
+              if (typeof info.level === 'number') {
+                document.getElementById('robotBat').textContent = `${info.level}%`;
+              }
+              if (typeof info.body === 'number' && typeof info.head === 'number') {
+                document.getElementById('trimInfo').textContent =
+                  `Giá trị hiện tại: body = ${info.body}, head = ${info.head}`;
+              }
+              if (typeof info.volume === 'number') {
+                updateVolumeDisplay(info.volume);
+              }
             }
           }
         } catch (_) {}
@@ -380,6 +869,8 @@
         log(JSON.stringify(data));
       }
     };
+
+    renderHistory();
   </script>
 </body>
 </html>
