@@ -418,6 +418,7 @@
             <strong id="nowPlayingText">Chưa phát bài nào</strong>
           </div>
           <div class="row" style="margin:0;">
+            <button id="btnPauseResumeMusic" class="primary" onclick="togglePauseMusic()">Dừng</button>
             <button onclick="playNextFromHistory()">Bài kế</button>
             <button class="danger" onclick="stopMusic()">Tắt nhạc</button>
           </div>
@@ -490,6 +491,8 @@
     let lastBlobUrl = null;
     let currentVolume = 60;
     let cameraEnabled = true;
+    let isMusicPaused = false;
+    let hasActiveTrack = false;
     let logFilter = 'ALL';
     const logEntries = [];
     const HISTORY_KEY = 'desk_emoji_music_history_v1';
@@ -656,10 +659,37 @@
       renderHistory();
     }
 
+    function setMusicPauseUi(paused) {
+      isMusicPaused = Boolean(paused);
+      const btn = document.getElementById('btnPauseResumeMusic');
+      if (!btn) return;
+      btn.textContent = isMusicPaused ? 'Phát tiếp' : 'Dừng';
+    }
+
     function startMusicQuery(label, query) {
+      hasActiveTrack = true;
+      setMusicPauseUi(false);
       document.getElementById('nowPlayingText').textContent = label;
       addToHistory(label, query);
       sendTool('self.otto.play_search_music', { query });
+    }
+
+    function togglePauseMusic() {
+      if (isMusicPaused) {
+        if (!hasActiveTrack && !musicHistory.length) {
+          return log('Lỗi: Chưa có bài nào để phát tiếp.');
+        }
+        if (!hasActiveTrack && musicHistory.length) {
+          const latest = musicHistory[0];
+          document.getElementById('nowPlayingText').textContent = latest.label;
+          hasActiveTrack = true;
+        }
+        setMusicPauseUi(false);
+        sendTool('self.otto.resume_web_music');
+      } else {
+        setMusicPauseUi(true);
+        sendTool('self.otto.pause_web_music');
+      }
     }
 
     function playDirectQuery() {
@@ -682,6 +712,8 @@
     }
 
     function stopMusic() {
+      hasActiveTrack = false;
+      setMusicPauseUi(false);
       document.getElementById('nowPlayingText').textContent = 'Đã dừng phát nhạc';
       sendTool('self.otto.stop_web_music');
     }
