@@ -70,7 +70,6 @@ function callMcpTool(toolName, args = {}) {
     };
 }
 
-// Kiểm tra nhanh trạng thái server qua HTTP
 app.get('/api/status', (_req, res) => {
     res.json({
         robotConnected: Boolean(robotSocket && robotSocket.readyState === WebSocket.OPEN),
@@ -79,7 +78,6 @@ app.get('/api/status', (_req, res) => {
     });
 });
 
-// Tìm kiếm danh sách bài hát qua API nhạc
 app.get('/api/search', async (req, res) => {
     const q = (req.query.q || '').trim();
     if (!q) {
@@ -102,7 +100,6 @@ app.get('/api/search', async (req, res) => {
     }
 });
 
-// Bật / tắt luồng camera qua HTTP POST (tiện test nhanh)
 app.post('/api/camera', (req, res) => {
     const { enabled } = req.body || {};
     if (typeof enabled !== 'boolean') {
@@ -116,7 +113,6 @@ app.post('/api/camera', (req, res) => {
     });
 });
 
-// Gọi MCP tool qua HTTP POST (tiện khi test bằng curl hoặc script)
 app.post('/api/mcp', (req, res) => {
     const { tool, arguments: args = {} } = req.body || {};
     if (!tool) {
@@ -125,7 +121,6 @@ app.post('/api/mcp', (req, res) => {
     return res.json(callMcpTool(tool, args));
 });
 
-// Nâng cấp kết nối HTTP -> WebSocket theo đường dẫn
 server.on('upgrade', (request, socket, head) => {
     const cleanPath = (request.url || '').split('?')[0];
 
@@ -142,7 +137,6 @@ server.on('upgrade', (request, socket, head) => {
     }
 });
 
-// Khi ESP32-S3 kết nối vào /ws-robot
 wssRobot.on('connection', (ws, req) => {
     const ip = req.socket.remoteAddress;
     console.log(`[ROBOT] Kết nối từ ${ip}`);
@@ -156,7 +150,6 @@ wssRobot.on('connection', (ws, req) => {
         timestamp: Date.now()
     });
 
-    // Tự đồng bộ thông tin cơ bản và trạng thái camera sau khi kết nối
     setTimeout(() => {
         callMcpTool('self.otto.get_ip', {});
         callMcpTool('self.battery.get_level', {});
@@ -220,7 +213,6 @@ wssRobot.on('connection', (ws, req) => {
     });
 });
 
-// Khi trình duyệt mở giao diện và kết nối vào /ws-ui
 wssUi.on('connection', (ws) => {
     console.log('[UI] Trình duyệt kết nối');
     ws.send(JSON.stringify({
@@ -243,6 +235,14 @@ wssUi.on('connection', (ws) => {
                 if (!sent.ok) {
                     ws.send(JSON.stringify({ type: 'error', message: sent.error }));
                 }
+            } else if (msg.type === 'tv_state') {
+                broadcastToUi({
+                    type: 'tv_command',
+                    action: msg.action || 'play',
+                    channel: msg.channel || '',
+                    url: msg.url || '',
+                    timestamp: Date.now()
+                });
             }
         } catch (err) {
             ws.send(JSON.stringify({
