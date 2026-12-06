@@ -317,6 +317,7 @@
         <div class="pill">IP: <strong id="robotIp">--</strong></div>
         <div class="pill">Pin: <strong id="robotBat">--</strong></div>
         <div class="pill">Loa: <strong id="topVol">60%</strong></div>
+        <div class="pill">Độ sáng: <strong id="topBright">80%</strong></div>
         <button class="primary" onclick="syncStatus()">Đồng bộ</button>
       </div>
     </div>
@@ -348,7 +349,7 @@
       <!-- CỘT CHUYỂN ĐỘNG & BIỂU CẢM -->
       <div class="card col-8">
         <div class="card-header">
-          <h2>Chuyển động, Biểu cảm & Cân chỉnh Servo</h2>
+          <h2>Chuyển động, Biểu cảm & Màn hình</h2>
           <span class="sub-label">Điều khiển trực tiếp qua MCP</span>
         </div>
 
@@ -359,6 +360,16 @@
           <button onclick="applyPreset(2, 450, 30)">Preset Nhanh</button>
           <button onclick="applyPreset(2, 850, 25)">Preset Nhẹ nhàng</button>
           <button class="danger" onclick="sendTool('self.otto.stop')">Dừng khẩn cấp</button>
+        </div>
+
+        <div class="section-title">Độ sáng màn hình (Lưu NVS)</div>
+        <div class="row">
+          <span>Mức: <strong id="brightVal">80</strong>%</span>
+          <button onclick="changeBrightness(-10)">Giảm sáng</button>
+          <button onclick="changeBrightness(10)">Tăng sáng</button>
+          <input id="brightSlider" type="range" min="5" max="100" step="5" value="80"
+                 oninput="previewBrightness(this.value)"
+                 onchange="setBrightness(this.value)" />
         </div>
 
         <div class="section-title">Biểu cảm tương tác</div>
@@ -490,6 +501,7 @@
     let fpsCount = 0;
     let lastBlobUrl = null;
     let currentVolume = 60;
+    let currentBrightness = 80;
     let cameraEnabled = true;
     let isMusicPaused = false;
     let hasActiveTrack = false;
@@ -512,7 +524,7 @@
       if (lower.includes('music') || lower.includes('nhạc') || lower.includes('volume') || lower.includes('âm lượng')) {
         return 'MUSIC';
       }
-      if (lower.includes('robot') || lower.includes('otto') || lower.includes('trim') || lower.includes('battery')) {
+      if (lower.includes('robot') || lower.includes('otto') || lower.includes('trim') || lower.includes('battery') || lower.includes('brightness') || lower.includes('sáng')) {
         return 'ROBOT';
       }
       return 'SYS';
@@ -596,6 +608,29 @@
 
     function changeVolume(delta) {
       setVolume(currentVolume + delta);
+    }
+
+    function updateBrightnessDisplay(val) {
+      const clamped = Math.max(5, Math.min(100, Number(val) || 80));
+      currentBrightness = clamped;
+      document.getElementById('brightVal').textContent = String(clamped);
+      document.getElementById('topBright').textContent = `${clamped}%`;
+      document.getElementById('brightSlider').value = String(clamped);
+      return clamped;
+    }
+
+    function previewBrightness(val) {
+      const clamped = Math.max(5, Math.min(100, Number(val) || 80));
+      document.getElementById('brightVal').textContent = String(clamped);
+    }
+
+    function setBrightness(val) {
+      const level = updateBrightnessDisplay(val);
+      sendTool('self.display.set_brightness', { brightness: level });
+    }
+
+    function changeBrightness(delta) {
+      setBrightness(currentBrightness + delta);
     }
 
     function loadHistory() {
@@ -893,6 +928,9 @@
               }
               if (typeof info.volume === 'number') {
                 updateVolumeDisplay(info.volume);
+              }
+              if (typeof info.brightness === 'number') {
+                updateBrightnessDisplay(info.brightness);
               }
             }
           }
