@@ -362,7 +362,7 @@
           <button class="danger" onclick="sendTool('self.otto.stop')">Dừng khẩn cấp</button>
         </div>
 
-        <div class="section-title">Độ sáng màn hình (Lưu NVS)</div>
+        <div class="section-title">Độ sáng màn hình</div>
         <div class="row">
           <span>Mức: <strong id="brightVal">80</strong>%</span>
           <button onclick="changeBrightness(-10)">Giảm sáng</button>
@@ -626,7 +626,7 @@
 
     function setBrightness(val) {
       const level = updateBrightnessDisplay(val);
-      sendTool('self.display.set_brightness', { brightness: level });
+      sendTool('self.screen.set_brightness', { brightness: level });
     }
 
     function changeBrightness(delta) {
