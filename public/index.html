@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+html_code = """<!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
@@ -317,7 +317,6 @@
 </head>
 <body>
   <div class="container">
-    <!-- TOPBAR -->
     <div class="topbar">
       <div class="brand">
         <div class="brand-dot"></div>
@@ -340,7 +339,6 @@
     </div>
 
     <div class="grid">
-      <!-- CỘT CAMERA -->
       <div class="card col-4">
         <div class="card-header">
           <h2>Camera trực tiếp</h2>
@@ -363,7 +361,6 @@
         </div>
       </div>
 
-      <!-- CỘT CHUYỂN ĐỘNG, BIỂU CẢM & MÀN HÌNH -->
       <div class="card col-8">
         <div class="card-header">
           <h2>Chuyển động, Biểu cảm & Màn hình</h2>
@@ -433,7 +430,6 @@
         </div>
       </div>
 
-      <!-- CỘT NHẠC & ÂM THANH -->
       <div class="card col-6">
         <div class="card-header">
           <h2>Trình phát nhạc trực tuyến & Âm lượng</h2>
@@ -482,7 +478,6 @@
         </details>
       </div>
 
-      <!-- CỘT LỊCH SỬ PHÁT NHANH & LOG -->
       <div class="card col-6">
         <div class="card-header">
           <h2>Lịch sử phát nhanh & Nhật ký hệ thống</h2>
@@ -508,7 +503,6 @@
         <pre id="log"></pre>
       </div>
 
-      <!-- CỘT KÊNH TV & ĐIỀU KHIỂN TỪ XA -->
       <div class="card col-12">
         <div class="card-header">
           <h2>Kênh TV & Stream trực tiếp (Web UI & Giọng nói / Từ xa)</h2>
@@ -595,9 +589,7 @@
       const filtered = logFilter === 'ALL'
         ? logEntries
         : logEntries.filter((item) => item.tag === logFilter);
-      el.textContent = filtered.map((item) => item.line).join('
-') + (filtered.length ? '
-' : '');
+      el.textContent = filtered.map((item) => item.line).join('\\n') + (filtered.length ? '\\n' : '');
       el.scrollTop = el.scrollHeight;
       document.getElementById('logCount').textContent = `${filtered.length} dòng`;
     }
@@ -1107,7 +1099,7 @@
           url: trimmedUrl
         };
       } else if (trimmedCh) {
-        if (/^\d+$/.test(trimmedCh)) {
+        if (/^\\d+$/.test(trimmedCh)) {
           const idx = Number(trimmedCh) - 1;
           if (tvChannels[idx]) {
             matched = tvChannels[idx];
@@ -1300,3 +1292,24 @@
   </script>
 </body>
 </html>
+"""
+
+import subprocess
+
+with open("public_index.html", "w", encoding="utf-8") as f:
+    f.write(html_code.strip() + "\n")
+
+res = subprocess.run(["node", "-e", """
+const fs = require('fs');
+const vm = require('vm');
+const html = fs.readFileSync('public_index.html', 'utf8');
+const matches = [...html.matchAll(/<script(?![^>]*src=)[^>]*>([\\s\\S]*?)<\\/script>/gi)];
+console.log('Inline script count:', matches.length);
+matches.forEach((m, i) => {
+  new vm.Script(m[1], { filename: 'inline_script_' + i + '.js' });
+  console.log('Script', i, 'syntax OK, length:', m[1].length);
+});
+"""], capture_output=True, text=True)
+print("STDOUT:", res.stdout)
+print("STDERR:", res.stderr)
+print("EXIT:", res.returncode)
