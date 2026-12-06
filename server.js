@@ -1,10 +1,12 @@
 const path = require('path');
 const http = require('http');
+const { spawn } = require('child_process');
 const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
 
 const PORT = process.env.PORT || 3000;
 const MUSIC_API_BASE = (process.env.MUSIC_API_URL || 'https://zingmp3-api-robot.vercel.app').replace(/\/+$/, '');
+const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
 
 const app = express();
 app.use(express.json());
@@ -75,44 +77,125 @@ function callMcpTool(toolName, args = {}) {
     };
 }
 
-function sendTvControlToRobot({ action = 'play', channel = '', url = '' } = {}) {
+function buildRobotTvAudioUrl(rawUrl, req = null) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return '';
+    if (/\.mp3(\?|$)/i.test(trimmed)) return trimmed;
+
+    const envBase = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+    if (envBase) {
+        return `${envBase}/api/tv-audio?url=${encodeURIComponent(trimmed)}`;
+    }
+
+    const proto =
+        process.env.PUBLIC_SCHEME ||
+        (req && req.headers && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()) ||
+        'https';
+    const host =
+        process.env.PUBLIC_HOST ||
+        (req && req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) ||
+        `localhost:${PORT}`;
+
+    return `${proto}://${host}/api/tv-audio?url=${encodeURIComponent(trimmed)}`;
+}
+
+function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = null } = {}) {
     const isStop = action === 'stop';
     currentTvState = isStop
         ? { playing: false, channel: '', url: '' }
         : { playing: true, channel: String(channel || ''), url: String(url || '') };
 
-    // 1. Đồng bộ tới toàn bộ Web UI đang mở
+    const robotAudioUrl = isStop ? '' : buildRobotTvAudioUrl(currentTvState.url, req);
+
+    // 1. Đồng bộ tới toàn bộ Web UI đang mở (giữ URL gốc để trình duyệt phát HLS/video)
     broadcastToUi({
         type: 'tv_command',
         action: isStop ? 'stop' : 'play',
         channel: currentTvState.channel,
         url: currentTvState.url,
+        robotUrl: robotAudioUrl,
         timestamp: Date.now()
     });
 
-    // 2. Gửi gói điều khiển trực tiếp xuống ESP32-S3 (giống camera_control)
+    // 2. Gửi gói điều khiển trực tiếp xuống ESP32-S3 dùng luồng MP3 đã chuyển đổi
     const directSent = sendToRobot({
         type: 'tv_control',
         action: isStop ? 'stop' : 'play',
         channel: currentTvState.channel,
-        url: currentTvState.url
+        url: robotAudioUrl
     });
 
-    // 3. Đồng thời gọi MCP tool tương ứng nếu firmware ESP32-S3 đăng ký tool TV
+    // 3. Đồng thời gọi MCP tool tương ứng trên firmware ESP32-S3
     const mcpResult = isStop
         ? callMcpTool('self.tv.stop', {})
         : callMcpTool('self.tv.play_channel', {
             channel: currentTvState.channel,
-            url: currentTvState.url
+            url: robotAudioUrl
         });
 
     return {
         ok: directSent.ok,
         error: directSent.error,
         tvState: currentTvState,
+        robotUrl: robotAudioUrl,
         mcpId: mcpResult.id
     };
 }
+
+app.get('/api/tv-audio', (req, res) => {
+    const streamUrl = String(req.query.url || '').trim();
+    if (!/^https?:\/\//i.test(streamUrl)) {
+        return res.status(400).json({ ok: false, error: 'URL stream không hợp lệ' });
+    }
+
+    res.writeHead(200, {
+        'Content-Type': 'audio/mpeg',
+        'Cache-Control': 'no-cache, no-store',
+        'Connection': 'keep-alive'
+    });
+
+    const args = [
+        '-nostdin',
+        '-loglevel', 'error',
+        '-user_agent', 'Mozilla/5.0',
+        '-reconnect', '1',
+        '-reconnect_streamed', '1',
+        '-reconnect_delay_max', '3',
+        '-i', streamUrl,
+        '-vn',
+        '-ac', '1',
+        '-ar', '24000',
+        '-b:a', '96k',
+        '-f', 'mp3',
+        'pipe:1'
+    ];
+
+    const ff = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    ff.stdout.pipe(res);
+
+    ff.stderr.on('data', (chunk) => {
+        console.error('[FFMPEG TV]', chunk.toString('utf8').trim());
+    });
+
+    ff.on('error', (err) => {
+        console.error('[FFMPEG TV] Không khởi chạy được ffmpeg:', err.message);
+        if (!res.headersSent) {
+            res.status(500).end('FFmpeg error');
+        } else {
+            res.end();
+        }
+    });
+
+    ff.on('close', () => {
+        if (!res.writableEnded) {
+            res.end();
+        }
+    });
+
+    req.on('close', () => {
+        ff.kill('SIGKILL');
+    });
+});
 
 app.get('/api/status', (_req, res) => {
     res.json({
@@ -166,7 +249,7 @@ app.post('/api/tv', (req, res) => {
     if (action === 'play' && !channel && !url) {
         return res.status(400).json({ ok: false, error: 'Cần truyền "channel" hoặc "url" khi phát TV' });
     }
-    const result = sendTvControlToRobot({ action, channel, url });
+    const result = sendTvControlToRobot({ action, channel, url, req });
     return res.json(result);
 });
 
@@ -179,11 +262,12 @@ app.post('/api/mcp', (req, res) => {
         return res.json(sendTvControlToRobot({
             action: 'play',
             channel: args.channel || args.name || '',
-            url: args.url || ''
+            url: args.url || '',
+            req
         }));
     }
     if (tool === 'self.tv.stop') {
-        return res.json(sendTvControlToRobot({ action: 'stop' }));
+        return res.json(sendTvControlToRobot({ action: 'stop', req }));
     }
     return res.json(callMcpTool(tool, args));
 });
@@ -227,11 +311,16 @@ wssRobot.on('connection', (ws, req) => {
             enabled: cameraStreamingEnabled
         });
         if (currentTvState.playing) {
+            const robotAudioUrl = buildRobotTvAudioUrl(currentTvState.url, req);
             sendToRobot({
                 type: 'tv_control',
                 action: 'play',
                 channel: currentTvState.channel,
-                url: currentTvState.url
+                url: robotAudioUrl
+            });
+            callMcpTool('self.tv.play_channel', {
+                channel: currentTvState.channel,
+                url: robotAudioUrl
             });
         }
     }, 300);
@@ -289,7 +378,7 @@ wssRobot.on('connection', (ws, req) => {
     });
 });
 
-wssUi.on('connection', (ws) => {
+wssUi.on('connection', (ws, req) => {
     console.log('[UI] Trình duyệt kết nối');
     ws.send(JSON.stringify({
         type: 'robot_status',
@@ -308,7 +397,8 @@ wssUi.on('connection', (ws) => {
                     const tvRes = sendTvControlToRobot({
                         action: 'play',
                         channel: args.channel || args.name || '',
-                        url: args.url || ''
+                        url: args.url || '',
+                        req
                     });
                     if (!tvRes.ok) {
                         ws.send(JSON.stringify({ type: 'error', message: tvRes.error }));
@@ -316,7 +406,7 @@ wssUi.on('connection', (ws) => {
                     return;
                 }
                 if (msg.tool === 'self.tv.stop') {
-                    const tvRes = sendTvControlToRobot({ action: 'stop' });
+                    const tvRes = sendTvControlToRobot({ action: 'stop', req });
                     if (!tvRes.ok) {
                         ws.send(JSON.stringify({ type: 'error', message: tvRes.error }));
                     }
@@ -336,7 +426,8 @@ wssUi.on('connection', (ws) => {
                 const tvRes = sendTvControlToRobot({
                     action: msg.action || 'play',
                     channel: msg.channel || '',
-                    url: msg.url || ''
+                    url: msg.url || '',
+                    req
                 });
                 if (!tvRes.ok) {
                     ws.send(JSON.stringify({ type: 'error', message: tvRes.error }));
