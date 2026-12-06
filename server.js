@@ -17,6 +17,11 @@ const wssUi = new WebSocketServer({ noServer: true });
 let robotSocket = null;
 let rpcIdCounter = 1;
 let cameraStreamingEnabled = true;
+let currentTvState = {
+    playing: false,
+    channel: '',
+    url: ''
+};
 
 function broadcastToUi(data, isBinary = false) {
     wssUi.clients.forEach((client) => {
@@ -70,10 +75,50 @@ function callMcpTool(toolName, args = {}) {
     };
 }
 
+function sendTvControlToRobot({ action = 'play', channel = '', url = '' } = {}) {
+    const isStop = action === 'stop';
+    currentTvState = isStop
+        ? { playing: false, channel: '', url: '' }
+        : { playing: true, channel: String(channel || ''), url: String(url || '') };
+
+    // 1. Đồng bộ tới toàn bộ Web UI đang mở
+    broadcastToUi({
+        type: 'tv_command',
+        action: isStop ? 'stop' : 'play',
+        channel: currentTvState.channel,
+        url: currentTvState.url,
+        timestamp: Date.now()
+    });
+
+    // 2. Gửi gói điều khiển trực tiếp xuống ESP32-S3 (giống camera_control)
+    const directSent = sendToRobot({
+        type: 'tv_control',
+        action: isStop ? 'stop' : 'play',
+        channel: currentTvState.channel,
+        url: currentTvState.url
+    });
+
+    // 3. Đồng thời gọi MCP tool tương ứng nếu firmware ESP32-S3 đăng ký tool TV
+    const mcpResult = isStop
+        ? callMcpTool('self.tv.stop', {})
+        : callMcpTool('self.tv.play_channel', {
+            channel: currentTvState.channel,
+            url: currentTvState.url
+        });
+
+    return {
+        ok: directSent.ok,
+        error: directSent.error,
+        tvState: currentTvState,
+        mcpId: mcpResult.id
+    };
+}
+
 app.get('/api/status', (_req, res) => {
     res.json({
         robotConnected: Boolean(robotSocket && robotSocket.readyState === WebSocket.OPEN),
         cameraEnabled: cameraStreamingEnabled,
+        tvState: currentTvState,
         uiClients: wssUi.clients.size
     });
 });
@@ -113,10 +158,32 @@ app.post('/api/camera', (req, res) => {
     });
 });
 
+app.post('/api/tv', (req, res) => {
+    const { action = 'play', channel = '', url = '' } = req.body || {};
+    if (action !== 'play' && action !== 'stop') {
+        return res.status(400).json({ ok: false, error: 'Tham số "action" phải là "play" hoặc "stop"' });
+    }
+    if (action === 'play' && !channel && !url) {
+        return res.status(400).json({ ok: false, error: 'Cần truyền "channel" hoặc "url" khi phát TV' });
+    }
+    const result = sendTvControlToRobot({ action, channel, url });
+    return res.json(result);
+});
+
 app.post('/api/mcp', (req, res) => {
     const { tool, arguments: args = {} } = req.body || {};
     if (!tool) {
         return res.status(400).json({ ok: false, error: 'Thiếu tên tool' });
+    }
+    if (tool === 'self.tv.play_channel') {
+        return res.json(sendTvControlToRobot({
+            action: 'play',
+            channel: args.channel || args.name || '',
+            url: args.url || ''
+        }));
+    }
+    if (tool === 'self.tv.stop') {
+        return res.json(sendTvControlToRobot({ action: 'stop' }));
     }
     return res.json(callMcpTool(tool, args));
 });
@@ -146,6 +213,7 @@ wssRobot.on('connection', (ws, req) => {
         type: 'robot_status',
         connected: true,
         cameraEnabled: cameraStreamingEnabled,
+        tvState: currentTvState,
         ip,
         timestamp: Date.now()
     });
@@ -158,6 +226,14 @@ wssRobot.on('connection', (ws, req) => {
             type: 'camera_control',
             enabled: cameraStreamingEnabled
         });
+        if (currentTvState.playing) {
+            sendToRobot({
+                type: 'tv_control',
+                action: 'play',
+                channel: currentTvState.channel,
+                url: currentTvState.url
+            });
+        }
     }, 300);
 
     ws.on('message', (data, isBinary) => {
@@ -219,6 +295,7 @@ wssUi.on('connection', (ws) => {
         type: 'robot_status',
         connected: Boolean(robotSocket && robotSocket.readyState === WebSocket.OPEN),
         cameraEnabled: cameraStreamingEnabled,
+        tvState: currentTvState,
         timestamp: Date.now()
     }));
 
@@ -226,6 +303,26 @@ wssUi.on('connection', (ws) => {
         try {
             const msg = JSON.parse(raw.toString('utf8'));
             if (msg.type === 'mcp_call') {
+                if (msg.tool === 'self.tv.play_channel') {
+                    const args = msg.arguments || {};
+                    const tvRes = sendTvControlToRobot({
+                        action: 'play',
+                        channel: args.channel || args.name || '',
+                        url: args.url || ''
+                    });
+                    if (!tvRes.ok) {
+                        ws.send(JSON.stringify({ type: 'error', message: tvRes.error }));
+                    }
+                    return;
+                }
+                if (msg.tool === 'self.tv.stop') {
+                    const tvRes = sendTvControlToRobot({ action: 'stop' });
+                    if (!tvRes.ok) {
+                        ws.send(JSON.stringify({ type: 'error', message: tvRes.error }));
+                    }
+                    return;
+                }
+
                 const res = callMcpTool(msg.tool, msg.arguments || {});
                 if (!res.sent.ok) {
                     ws.send(JSON.stringify({ type: 'error', message: res.sent.error }));
@@ -236,13 +333,14 @@ wssUi.on('connection', (ws) => {
                     ws.send(JSON.stringify({ type: 'error', message: sent.error }));
                 }
             } else if (msg.type === 'tv_state') {
-                broadcastToUi({
-                    type: 'tv_command',
+                const tvRes = sendTvControlToRobot({
                     action: msg.action || 'play',
                     channel: msg.channel || '',
-                    url: msg.url || '',
-                    timestamp: Date.now()
+                    url: msg.url || ''
                 });
+                if (!tvRes.ok) {
+                    ws.send(JSON.stringify({ type: 'error', message: tvRes.error }));
+                }
             }
         } catch (err) {
             ws.send(JSON.stringify({
