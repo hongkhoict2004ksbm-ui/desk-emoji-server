@@ -1292,24 +1292,3 @@ html_code = """<!DOCTYPE html>
   </script>
 </body>
 </html>
-"""
-
-import subprocess
-
-with open("public_index.html", "w", encoding="utf-8") as f:
-    f.write(html_code.strip() + "\n")
-
-res = subprocess.run(["node", "-e", """
-const fs = require('fs');
-const vm = require('vm');
-const html = fs.readFileSync('public_index.html', 'utf8');
-const matches = [...html.matchAll(/<script(?![^>]*src=)[^>]*>([\\s\\S]*?)<\\/script>/gi)];
-console.log('Inline script count:', matches.length);
-matches.forEach((m, i) => {
-  new vm.Script(m[1], { filename: 'inline_script_' + i + '.js' });
-  console.log('Script', i, 'syntax OK, length:', m[1].length);
-});
-"""], capture_output=True, text=True)
-print("STDOUT:", res.stdout)
-print("STDERR:", res.stderr)
-print("EXIT:", res.returncode)
