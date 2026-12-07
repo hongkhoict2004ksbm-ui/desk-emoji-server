@@ -25,6 +25,32 @@ let currentTvState = {
     url: ''
 };
 
+function isValidHttpUrl(rawUrl) {
+    return /^https?:\/\//i.test(String(rawUrl || '').trim());
+}
+
+function clampInt(val, min, max, fallback) {
+    const num = Number.parseInt(val, 10);
+    if (Number.isNaN(num)) return fallback;
+    return Math.min(max, Math.max(min, num));
+}
+
+function getPublicBaseUrl(req = null) {
+    const envBase = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+    if (envBase) return envBase;
+
+    const proto =
+        process.env.PUBLIC_SCHEME ||
+        (req && req.headers && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()) ||
+        'https';
+    const host =
+        process.env.PUBLIC_HOST ||
+        (req && req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) ||
+        `localhost:${PORT}`;
+
+    return `${proto}://${host}`;
+}
+
 function broadcastToUi(data, isBinary = false) {
     wssUi.clients.forEach((client) => {
         if (client.readyState === WebSocket.OPEN) {
@@ -81,22 +107,15 @@ function buildRobotTvAudioUrl(rawUrl, req = null) {
     const trimmed = String(rawUrl || '').trim();
     if (!trimmed) return '';
     if (/\.mp3(\?|$)/i.test(trimmed)) return trimmed;
+    const base = getPublicBaseUrl(req);
+    return `${base}/api/tv-audio?url=${encodeURIComponent(trimmed)}`;
+}
 
-    const envBase = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
-    if (envBase) {
-        return `${envBase}/api/tv-audio?url=${encodeURIComponent(trimmed)}`;
-    }
-
-    const proto =
-        process.env.PUBLIC_SCHEME ||
-        (req && req.headers && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()) ||
-        'https';
-    const host =
-        process.env.PUBLIC_HOST ||
-        (req && req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) ||
-        `localhost:${PORT}`;
-
-    return `${proto}://${host}/api/tv-audio?url=${encodeURIComponent(trimmed)}`;
+function buildRobotTvRgb565Url(rawUrl, req = null, width = 160, height = 120) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return '';
+    const base = getPublicBaseUrl(req);
+    return `${base}/api/tv-rgb565?url=${encodeURIComponent(trimmed)}&w=${width}&h=${height}`;
 }
 
 function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = null } = {}) {
@@ -106,6 +125,7 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
         : { playing: true, channel: String(channel || ''), url: String(url || '') };
 
     const robotAudioUrl = isStop ? '' : buildRobotTvAudioUrl(currentTvState.url, req);
+    const robotRgb565Url = isStop ? '' : buildRobotTvRgb565Url(currentTvState.url, req);
 
     // 1. Đồng bộ tới toàn bộ Web UI đang mở (giữ URL gốc để trình duyệt phát HLS/video)
     broadcastToUi({
@@ -114,15 +134,17 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
         channel: currentTvState.channel,
         url: currentTvState.url,
         robotUrl: robotAudioUrl,
+        rgb565Url: robotRgb565Url,
         timestamp: Date.now()
     });
 
-    // 2. Gửi gói điều khiển trực tiếp xuống ESP32-S3 dùng luồng MP3 đã chuyển đổi
+    // 2. Gửi gói điều khiển trực tiếp xuống ESP32-S3 dùng luồng MP3 đã chuyển đổi + URL ảnh RGB565 cho LCD
     const directSent = sendToRobot({
         type: 'tv_control',
         action: isStop ? 'stop' : 'play',
         channel: currentTvState.channel,
-        url: robotAudioUrl
+        url: robotAudioUrl,
+        rgb565Url: robotRgb565Url
     });
 
     // 3. Đồng thời gọi MCP tool tương ứng trên firmware ESP32-S3
@@ -130,7 +152,8 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
         ? callMcpTool('self.tv.stop', {})
         : callMcpTool('self.tv.play_channel', {
             channel: currentTvState.channel,
-            url: robotAudioUrl
+            url: robotAudioUrl,
+            rgb565Url: robotRgb565Url
         });
 
     return {
@@ -138,13 +161,200 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
         error: directSent.error,
         tvState: currentTvState,
         robotUrl: robotAudioUrl,
+        rgb565Url: robotRgb565Url,
         mcpId: mcpResult.id
     };
 }
 
+function captureTvJpegFrame(streamUrl, { width = 160, height = 120, quality = 6, timeoutMs = 8000 } = {}) {
+    return new Promise((resolve, reject) => {
+        const args = [
+            '-nostdin',
+            '-loglevel', 'error',
+            '-user_agent', 'Mozilla/5.0',
+            '-rw_timeout', '5000000',
+            '-i', streamUrl,
+            '-an',
+            '-frames:v', '1',
+            '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+            '-f', 'image2pipe',
+            '-vcodec', 'mjpeg',
+            '-q:v', String(quality),
+            'pipe:1'
+        ];
+
+        const ff = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        const chunks = [];
+        let stderr = '';
+        let settled = false;
+
+        const timer = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                ff.kill('SIGKILL');
+                reject(new Error('ffmpeg capture jpeg timeout'));
+            }
+        }, timeoutMs);
+
+        ff.stdout.on('data', (chunk) => chunks.push(chunk));
+        ff.stderr.on('data', (chunk) => {
+            stderr += chunk.toString('utf8');
+        });
+        ff.on('error', (err) => {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            }
+        });
+        ff.on('close', (code) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const jpegBuffer = Buffer.concat(chunks);
+            if (code === 0 && jpegBuffer.length > 0) {
+                resolve(jpegBuffer);
+            } else {
+                reject(new Error(stderr.trim() || `ffmpeg exited with code ${code}`));
+            }
+        });
+    });
+}
+
+function captureTvRgb565Frame(streamUrl, { width = 160, height = 120, timeoutMs = 8000 } = {}) {
+    return new Promise((resolve, reject) => {
+        const args = [
+            '-nostdin',
+            '-loglevel', 'error',
+            '-user_agent', 'Mozilla/5.0',
+            '-rw_timeout', '5000000',
+            '-i', streamUrl,
+            '-an',
+            '-frames:v', '1',
+            '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+            '-pix_fmt', 'rgb565le',
+            '-f', 'rawvideo',
+            'pipe:1'
+        ];
+
+        const ff = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        const expectedBytes = width * height * 2;
+        const chunks = [];
+        let totalBytes = 0;
+        let stderr = '';
+        let settled = false;
+
+        const timer = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                ff.kill('SIGKILL');
+                reject(new Error('ffmpeg capture rgb565 timeout'));
+            }
+        }, timeoutMs);
+
+        ff.stdout.on('data', (chunk) => {
+            chunks.push(chunk);
+            totalBytes += chunk.length;
+        });
+        ff.stderr.on('data', (chunk) => {
+            stderr += chunk.toString('utf8');
+        });
+        ff.on('error', (err) => {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            }
+        });
+        ff.on('close', (code) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const rawBuffer = Buffer.concat(chunks);
+            if (code === 0 && rawBuffer.length === expectedBytes) {
+                resolve(rawBuffer);
+            } else {
+                reject(
+                    new Error(
+                        stderr.trim() ||
+                        `ffmpeg exited with code ${code}, got ${totalBytes}/${expectedBytes} bytes`
+                    )
+                );
+            }
+        });
+    });
+}
+
+app.get('/api/tv-frame', async (req, res) => {
+    const streamUrl = String(req.query.url || '').trim();
+    if (!isValidHttpUrl(streamUrl)) {
+        return res.status(400).json({ ok: false, error: 'URL stream không hợp lệ' });
+    }
+
+    const width = clampInt(req.query.w, 64, 320, 160);
+    const height = clampInt(req.query.h, 64, 240, 120);
+    const quality = clampInt(req.query.q, 2, 15, 6);
+
+    try {
+        const jpegBuffer = await captureTvJpegFrame(streamUrl, {
+            width,
+            height,
+            quality,
+            timeoutMs: 8000
+        });
+        res.set({
+            'Content-Type': 'image/jpeg',
+            'Content-Length': String(jpegBuffer.length),
+            'Cache-Control': 'no-store, no-cache, must-revalidate'
+        });
+        return res.send(jpegBuffer);
+    } catch (err) {
+        console.error('[FFMPEG TV FRAME]', err.message);
+        return res.status(502).json({
+            ok: false,
+            error: 'Không lấy được khung hình JPEG từ luồng TV',
+            detail: err.message
+        });
+    }
+});
+
+app.get('/api/tv-rgb565', async (req, res) => {
+    const streamUrl = String(req.query.url || '').trim();
+    if (!isValidHttpUrl(streamUrl)) {
+        return res.status(400).json({ ok: false, error: 'URL stream không hợp lệ' });
+    }
+
+    const width = clampInt(req.query.w, 64, 320, 160);
+    const height = clampInt(req.query.h, 64, 240, 120);
+
+    try {
+        const rgb565Buffer = await captureTvRgb565Frame(streamUrl, {
+            width,
+            height,
+            timeoutMs: 8000
+        });
+        res.set({
+            'Content-Type': 'application/octet-stream',
+            'X-Frame-Width': String(width),
+            'X-Frame-Height': String(height),
+            'X-Pixel-Format': 'RGB565LE',
+            'Content-Length': String(rgb565Buffer.length),
+            'Cache-Control': 'no-store, no-cache, must-revalidate'
+        });
+        return res.send(rgb565Buffer);
+    } catch (err) {
+        console.error('[FFMPEG TV RGB565]', err.message);
+        return res.status(502).json({
+            ok: false,
+            error: 'Không lấy được khung hình RGB565 từ luồng TV',
+            detail: err.message
+        });
+    }
+});
+
 app.get('/api/tv-audio', (req, res) => {
     const streamUrl = String(req.query.url || '').trim();
-    if (!/^https?:\/\//i.test(streamUrl)) {
+    if (!isValidHttpUrl(streamUrl)) {
         return res.status(400).json({ ok: false, error: 'URL stream không hợp lệ' });
     }
 
@@ -312,15 +522,18 @@ wssRobot.on('connection', (ws, req) => {
         });
         if (currentTvState.playing) {
             const robotAudioUrl = buildRobotTvAudioUrl(currentTvState.url, req);
+            const robotRgb565Url = buildRobotTvRgb565Url(currentTvState.url, req);
             sendToRobot({
                 type: 'tv_control',
                 action: 'play',
                 channel: currentTvState.channel,
-                url: robotAudioUrl
+                url: robotAudioUrl,
+                rgb565Url: robotRgb565Url
             });
             callMcpTool('self.tv.play_channel', {
                 channel: currentTvState.channel,
-                url: robotAudioUrl
+                url: robotAudioUrl,
+                rgb565Url: robotRgb565Url
             });
         }
     }, 300);
