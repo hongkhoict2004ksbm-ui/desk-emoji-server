@@ -1,4 +1,4 @@
-html_code = """<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
@@ -21,7 +21,7 @@ html_code = """<!DOCTYPE html>
       --danger-bg: #7f1d1d;
     }
 
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
 
     body {
       margin: 0;
@@ -513,10 +513,10 @@ html_code = """<!DOCTYPE html>
           <select id="tvChannelSelect" style="flex:1; min-width:220px;" onchange="selectTvChannel()">
             <option value="">-- Chọn kênh có sẵn hoặc nhập URL tùy chỉnh --</option>
           </select>
-          <button class="primary" onclick="playTvStream()">Phát kênh</button>
+          <button class="primary" onclick="playTvStream({ fromUser: true })">Phát kênh</button>
           <button onclick="playNextTvChannel()">Kênh kế</button>
           <button onclick="toggleTvMute()">Tắt/Mở tiếng</button>
-          <button class="danger" onclick="stopTvStream()">Dừng luồng</button>
+          <button class="danger" onclick="stopTvStream({ fromUser: true })">Dừng luồng</button>
         </div>
 
         <div class="row">
@@ -565,6 +565,12 @@ html_code = """<!DOCTYPE html>
     let currentTvIndex = -1;
     let hlsInstance = null;
 
+    let isApplyingRemoteTv = false;
+    let activeTvKey = '';
+    let activeTvPlaying = false;
+    let lastTvNotifyKey = '';
+    let lastTvNotifyTime = 0;
+
     setInterval(() => {
       document.getElementById('camFps').textContent = String(fpsCount);
       fpsCount = 0;
@@ -589,7 +595,7 @@ html_code = """<!DOCTYPE html>
       const filtered = logFilter === 'ALL'
         ? logEntries
         : logEntries.filter((item) => item.tag === logFilter);
-      el.textContent = filtered.map((item) => item.line).join('\\n') + (filtered.length ? '\\n' : '');
+      el.textContent = filtered.map((item) => item.line).join('\n') + (filtered.length ? '\n' : '');
       el.scrollTop = el.scrollHeight;
       document.getElementById('logCount').textContent = `${filtered.length} dòng`;
     }
@@ -865,7 +871,6 @@ html_code = """<!DOCTYPE html>
       sendTool('self.otto.get_trims');
     }
 
-    /* ================= PHẦN KÊNH TV & ĐIỀU KHIỂN TỪ XA ================= */
     function loadTvChannels() {
       try {
         const raw = localStorage.getItem(TV_CHANNELS_KEY);
@@ -887,19 +892,28 @@ html_code = """<!DOCTYPE html>
     }
 
     function notifyTvState(actionName, name = '', url = '') {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({
-          type: 'tv_state',
-          action: actionName,
-          channel: name,
-          url
-        }));
-      }
+      if (isApplyingRemoteTv) return;
+      if (ws.readyState !== WebSocket.OPEN) return;
+
+      const key = `${actionName}|${name}|${url}`;
+      const now = Date.now();
+      if (key === lastTvNotifyKey && (now - lastTvNotifyTime) < 1200) return;
+      lastTvNotifyKey = key;
+      lastTvNotifyTime = now;
+
+      ws.send(JSON.stringify({
+        type: 'tv_state',
+        action: actionName,
+        channel: name,
+        url
+      }));
     }
 
     function renderTvChannelSelect(selectedUrl = '') {
       const sel = document.getElementById('tvChannelSelect');
       if (!sel) return;
+      const prevOnchange = sel.onchange;
+      sel.onchange = null;
       sel.innerHTML = '<option value="">-- Chọn kênh có sẵn hoặc nhập URL tùy chỉnh --</option>';
       tvChannels.forEach((ch, idx) => {
         const opt = document.createElement('option');
@@ -908,6 +922,7 @@ html_code = """<!DOCTYPE html>
         if (ch.url === selectedUrl) opt.selected = true;
         sel.appendChild(opt);
       });
+      sel.onchange = prevOnchange;
     }
 
     function renderTvChannelList() {
@@ -934,7 +949,7 @@ html_code = """<!DOCTYPE html>
           document.getElementById('tvNameInput').value = ch.name;
           document.getElementById('tvUrlInput').value = ch.url;
           renderTvChannelSelect(ch.url);
-          playTvStream();
+          playTvStream({ fromUser: true });
         };
 
         row.appendChild(label);
@@ -944,6 +959,7 @@ html_code = """<!DOCTYPE html>
     }
 
     function selectTvChannel() {
+      if (isApplyingRemoteTv) return;
       const idx = Number(document.getElementById('tvChannelSelect').value);
       if (Number.isInteger(idx) && tvChannels[idx]) {
         currentTvIndex = idx;
@@ -1006,7 +1022,7 @@ html_code = """<!DOCTYPE html>
       }
     }
 
-    function playTvStream() {
+    function playTvStream({ fromUser = false, force = false } = {}) {
       const url = document.getElementById('tvUrlInput').value.trim();
       const name = document.getElementById('tvNameInput').value.trim() || url;
       const video = document.getElementById('tvPlayer');
@@ -1016,8 +1032,16 @@ html_code = """<!DOCTYPE html>
         return;
       }
 
+      const streamKey = `${name}|${url}`;
+      if (!force && !fromUser && activeTvPlaying && activeTvKey === streamKey) {
+        return;
+      }
+
       const foundIdx = tvChannels.findIndex((c) => c.url === url);
       if (foundIdx >= 0) currentTvIndex = foundIdx;
+
+      activeTvKey = streamKey;
+      activeTvPlaying = true;
 
       destroyHls();
       video.pause();
@@ -1036,7 +1060,7 @@ html_code = """<!DOCTYPE html>
           });
           setTvStatus(`Đang phát (HLS): ${name}`);
           log(`Đang phát kênh TV: ${name}`);
-          notifyTvState('play', name, url);
+          if (fromUser) notifyTvState('play', name, url);
         });
         hlsInstance.on(window.Hls.Events.ERROR, (_, data) => {
           if (data && data.fatal) {
@@ -1049,7 +1073,7 @@ html_code = """<!DOCTYPE html>
         video.play().then(() => {
           setTvStatus(`Đang phát: ${name}`);
           log(`Đang phát kênh TV: ${name}`);
-          notifyTvState('play', name, url);
+          if (fromUser) notifyTvState('play', name, url);
         }).catch((err) => {
           setTvStatus(`Không phát được luồng: ${name}`);
           log(`Lỗi phát kênh TV: ${err.message}`);
@@ -1067,7 +1091,7 @@ html_code = """<!DOCTYPE html>
       document.getElementById('tvNameInput').value = next.name;
       document.getElementById('tvUrlInput').value = next.url;
       renderTvChannelSelect(next.url);
-      playTvStream();
+      playTvStream({ fromUser: true, force: true });
     }
 
     function toggleTvMute() {
@@ -1076,15 +1100,18 @@ html_code = """<!DOCTYPE html>
       log(video.muted ? 'Đã tắt tiếng kênh TV.' : 'Đã bật tiếng kênh TV.');
     }
 
-    function stopTvStream() {
+    function stopTvStream({ fromUser = false } = {}) {
       const video = document.getElementById('tvPlayer');
+      if (!fromUser && !activeTvPlaying) return;
+      activeTvPlaying = false;
+      activeTvKey = '';
       destroyHls();
       video.pause();
       video.removeAttribute('src');
       video.load();
       setTvStatus('Đã dừng luồng.');
       log('Đã dừng phát kênh TV.');
-      notifyTvState('stop');
+      if (fromUser) notifyTvState('stop');
     }
 
     function applyRemoteTvSelection({ channel = '', url = '', name = '' } = {}) {
@@ -1099,7 +1126,7 @@ html_code = """<!DOCTYPE html>
           url: trimmedUrl
         };
       } else if (trimmedCh) {
-        if (/^\\d+$/.test(trimmedCh)) {
+        if (/^\d+$/.test(trimmedCh)) {
           const idx = Number(trimmedCh) - 1;
           if (tvChannels[idx]) {
             matched = tvChannels[idx];
@@ -1123,11 +1150,23 @@ html_code = """<!DOCTYPE html>
         return;
       }
 
-      document.getElementById('tvNameInput').value = matched.name;
-      document.getElementById('tvUrlInput').value = matched.url;
-      renderTvChannelSelect(matched.url);
-      log(`Giọng nói / Từ xa -> Phát kênh TV: ${matched.name}`);
-      playTvStream();
+      const nextKey = `${matched.name}|${matched.url}`;
+      if (activeTvPlaying && activeTvKey === nextKey) {
+        return;
+      }
+
+      isApplyingRemoteTv = true;
+      try {
+        document.getElementById('tvNameInput').value = matched.name;
+        document.getElementById('tvUrlInput').value = matched.url;
+        renderTvChannelSelect(matched.url);
+        log(`Giọng nói / Từ xa -> Phát kênh TV: ${matched.name}`);
+        playTvStream({ fromUser: false });
+      } finally {
+        setTimeout(() => {
+          isApplyingRemoteTv = false;
+        }, 100);
+      }
     }
 
     function handleRemoteTvCommand(data) {
@@ -1135,7 +1174,12 @@ html_code = """<!DOCTYPE html>
 
       if (data.type === 'tv_command') {
         if (data.action === 'stop') {
-          stopTvStream();
+          isApplyingRemoteTv = true;
+          try {
+            stopTvStream({ fromUser: false });
+          } finally {
+            setTimeout(() => { isApplyingRemoteTv = false; }, 100);
+          }
           return true;
         }
         applyRemoteTvSelection(data);
@@ -1148,7 +1192,12 @@ html_code = """<!DOCTYPE html>
       }
 
       if (data.type === 'mcp_call' && data.tool === 'self.tv.stop') {
-        stopTvStream();
+        isApplyingRemoteTv = true;
+        try {
+          stopTvStream({ fromUser: false });
+        } finally {
+          setTimeout(() => { isApplyingRemoteTv = false; }, 100);
+        }
         return true;
       }
 
