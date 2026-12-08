@@ -9,8 +9,18 @@ const MUSIC_API_BASE = (process.env.MUSIC_API_URL || 'https://zingmp3-api-robot.
 const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
 const TV_FRAME_W = Number.parseInt(process.env.TV_FRAME_W || '160', 10) || 160;
 const TV_FRAME_H = Number.parseInt(process.env.TV_FRAME_H || '120', 10) || 120;
-const TV_RGB565_REFRESH_MS = clampInt(process.env.TV_RGB565_REFRESH_MS, 250, 10000, 600);
-const TV_RGB565_MAX_CACHE_AGE_MS = clampInt(process.env.TV_RGB565_MAX_CACHE_AGE_MS, 1000, 60000, 15000);
+
+function clampInt(val, min, max, fallback) {
+    const num = Number.parseInt(val, 10);
+    if (Number.isNaN(num)) return fallback;
+    return Math.min(max, Math.max(min, num));
+}
+
+// Giãn chu kỳ làm mới nền để tránh ffmpeg chạy liên tiếp làm nghẽn CPU/mạng trên Render
+const TV_RGB565_REFRESH_MS = clampInt(process.env.TV_RGB565_REFRESH_MS, 1000, 15000, 2500);
+const TV_RGB565_MAX_CACHE_AGE_MS = clampInt(process.env.TV_RGB565_MAX_CACHE_AGE_MS, 3000, 120000, 30000);
+const TV_RGB565_CAPTURE_TIMEOUT_MS = clampInt(process.env.TV_RGB565_CAPTURE_TIMEOUT_MS, 2000, 12000, 5000);
+const TV_RGB565_ERROR_BACKOFF_MS = clampInt(process.env.TV_RGB565_ERROR_BACKOFF_MS, 1500, 15000, 4000);
 
 const TV_USER_AGENT =
     process.env.TV_STREAM_USER_AGENT ||
@@ -42,12 +52,6 @@ function isValidHttpUrl(rawUrl) {
     return /^https?:\/\//i.test(String(rawUrl || '').trim());
 }
 
-function clampInt(val, min, max, fallback) {
-    const num = Number.parseInt(val, 10);
-    if (Number.isNaN(num)) return fallback;
-    return Math.min(max, Math.max(min, num));
-}
-
 function buildFfmpegHeadersArg(streamUrl) {
     let referer = TV_REFERER;
     let origin = TV_ORIGIN;
@@ -77,7 +81,7 @@ function buildCommonInputArgs(streamUrl, { reconnect = false } = {}) {
         '-loglevel', 'error',
         '-user_agent', TV_USER_AGENT,
         '-headers', buildFfmpegHeadersArg(streamUrl),
-        '-rw_timeout', '5000000'
+        '-rw_timeout', '4000000'
     ];
     if (reconnect) {
         args.push(
@@ -105,6 +109,7 @@ function ensureRgb565CacheEntry(streamUrl, width, height) {
             height,
             buffer: null,
             updatedAt: 0,
+            lastErrorAt: 0,
             inFlight: null,
             timer: null,
             lastError: ''
@@ -114,15 +119,18 @@ function ensureRgb565CacheEntry(streamUrl, width, height) {
 
     if (!entry.timer) {
         entry.timer = setInterval(() => {
-            // Chỉ làm mới nền khi có frame cache hoặc đang phát kênh TV này
-            const hasFreshOrRecent = entry.buffer !== null;
             const isActiveStream = currentTvState.playing && currentTvState.url === entry.streamUrl;
-            if (!hasFreshOrRecent && !isActiveStream) {
+            if (!isActiveStream) {
                 return;
             }
-            if (!entry.inFlight) {
-                refreshRgb565Cache(entry).catch(() => {});
+            if (entry.inFlight) {
+                return;
             }
+            const now = Date.now();
+            if (entry.lastErrorAt > 0 && now - entry.lastErrorAt < TV_RGB565_ERROR_BACKOFF_MS) {
+                return;
+            }
+            refreshRgb565Cache(entry, TV_RGB565_CAPTURE_TIMEOUT_MS).catch(() => {});
         }, TV_RGB565_REFRESH_MS);
         if (typeof entry.timer.unref === 'function') {
             entry.timer.unref();
@@ -132,7 +140,7 @@ function ensureRgb565CacheEntry(streamUrl, width, height) {
     return entry;
 }
 
-async function refreshRgb565Cache(entry, timeoutMs = 8000) {
+async function refreshRgb565Cache(entry, timeoutMs = TV_RGB565_CAPTURE_TIMEOUT_MS) {
     if (entry.inFlight) {
         return entry.inFlight;
     }
@@ -146,10 +154,12 @@ async function refreshRgb565Cache(entry, timeoutMs = 8000) {
             });
             entry.buffer = freshBuffer;
             entry.updatedAt = Date.now();
+            entry.lastErrorAt = 0;
             entry.lastError = '';
             return freshBuffer;
         } catch (err) {
             entry.lastError = err.message;
+            entry.lastErrorAt = Date.now();
             throw err;
         } finally {
             entry.inFlight = null;
@@ -252,7 +262,10 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
 
     if (!isStop && currentTvState.url && isValidHttpUrl(currentTvState.url)) {
         const entry = ensureRgb565CacheEntry(currentTvState.url, TV_FRAME_W, TV_FRAME_H);
-        refreshRgb565Cache(entry).catch(() => {});
+        const now = Date.now();
+        if (!entry.inFlight && (entry.lastErrorAt === 0 || now - entry.lastErrorAt >= TV_RGB565_ERROR_BACKOFF_MS)) {
+            refreshRgb565Cache(entry, TV_RGB565_CAPTURE_TIMEOUT_MS).catch(() => {});
+        }
     }
 
     const robotAudioUrl = isStop ? '' : buildRobotTvAudioUrl(currentTvState.url, req);
@@ -297,7 +310,7 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
     };
 }
 
-function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, quality = 6, timeoutMs = 8000 } = {}) {
+function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, quality = 6, timeoutMs = TV_RGB565_CAPTURE_TIMEOUT_MS } = {}) {
     return new Promise((resolve, reject) => {
         const args = [
             ...buildCommonInputArgs(streamUrl, { reconnect: false }),
@@ -315,10 +328,14 @@ function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H
         let stderr = '';
         let settled = false;
 
+        const cleanupKill = () => {
+            try { ff.kill('SIGKILL'); } catch (_e) {}
+        };
+
         const timer = setTimeout(() => {
             if (!settled) {
                 settled = true;
-                ff.kill('SIGKILL');
+                cleanupKill();
                 reject(new Error('ffmpeg capture jpeg timeout'));
             }
         }, timeoutMs);
@@ -348,7 +365,7 @@ function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H
     });
 }
 
-function captureTvRgb565Frame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, timeoutMs = 8000 } = {}) {
+function captureTvRgb565Frame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, timeoutMs = TV_RGB565_CAPTURE_TIMEOUT_MS } = {}) {
     return new Promise((resolve, reject) => {
         const args = [
             ...buildCommonInputArgs(streamUrl, { reconnect: false }),
@@ -367,10 +384,14 @@ function captureTvRgb565Frame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME
         let stderr = '';
         let settled = false;
 
+        const cleanupKill = () => {
+            try { ff.kill('SIGKILL'); } catch (_e) {}
+        };
+
         const timer = setTimeout(() => {
             if (!settled) {
                 settled = true;
-                ff.kill('SIGKILL');
+                cleanupKill();
                 reject(new Error('ffmpeg capture rgb565 timeout'));
             }
         }, timeoutMs);
@@ -423,7 +444,7 @@ app.get('/api/tv-frame', async (req, res) => {
             width,
             height,
             quality,
-            timeoutMs: 8000
+            timeoutMs: TV_RGB565_CAPTURE_TIMEOUT_MS
         });
         res.set({
             'Content-Type': 'image/jpeg',
@@ -465,20 +486,36 @@ app.get('/api/tv-rgb565', async (req, res) => {
         return res.send(rgb565Buffer);
     }
 
-    // Nếu đã có frame cache còn mới, trả ngay và làm mới nền nếu sắp hết hạn
-    if (entry.buffer && now - entry.updatedAt <= TV_RGB565_MAX_CACHE_AGE_MS) {
-        if (now - entry.updatedAt >= TV_RGB565_REFRESH_MS && !entry.inFlight) {
-            refreshRgb565Cache(entry).catch(() => {});
+    // Trả ngay frame cache nếu còn trong thời hạn, và làm mới nền có kiểm soát
+    if (entry.buffer && entry.buffer.length === width * height * 2 && now - entry.updatedAt <= TV_RGB565_MAX_CACHE_AGE_MS) {
+        const coolingDown = entry.lastErrorAt > 0 && now - entry.lastErrorAt < TV_RGB565_ERROR_BACKOFF_MS;
+        if (now - entry.updatedAt >= TV_RGB565_REFRESH_MS && !entry.inFlight && !coolingDown) {
+            refreshRgb565Cache(entry, TV_RGB565_CAPTURE_TIMEOUT_MS).catch(() => {});
         }
         return sendRgb565Response(entry.buffer, 'HIT');
     }
 
+    // Nếu đang trong thời gian backoff sau lỗi và có sẵn frame cũ thì trả STALE ngay, tránh chờ thêm
+    if (entry.buffer && entry.buffer.length === width * height * 2) {
+        if (!entry.inFlight && (entry.lastErrorAt === 0 || now - entry.lastErrorAt >= TV_RGB565_ERROR_BACKOFF_MS)) {
+            refreshRgb565Cache(entry, TV_RGB565_CAPTURE_TIMEOUT_MS).catch(() => {});
+        }
+        return sendRgb565Response(entry.buffer, 'STALE');
+    }
+
+    if (entry.lastErrorAt > 0 && now - entry.lastErrorAt < TV_RGB565_ERROR_BACKOFF_MS) {
+        return res.status(502).json({
+            ok: false,
+            error: 'Đang tạm nghỉ thử lại sau lỗi lấy khung hình RGB565',
+            detail: entry.lastError
+        });
+    }
+
     try {
-        const rgb565Buffer = await refreshRgb565Cache(entry, 8000);
+        const rgb565Buffer = await refreshRgb565Cache(entry, TV_RGB565_CAPTURE_TIMEOUT_MS);
         return sendRgb565Response(rgb565Buffer, 'MISS');
     } catch (err) {
         console.error('[FFMPEG TV RGB565]', err.message);
-        // Fallback sang frame cũ nếu có để tránh ngắt khung hình liên tục khi nguồn tạm 403/502
         if (entry.buffer && entry.buffer.length === width * height * 2) {
             return sendRgb565Response(entry.buffer, 'STALE');
         }
@@ -535,7 +572,7 @@ app.get('/api/tv-audio', (req, res) => {
     });
 
     req.on('close', () => {
-        ff.kill('SIGKILL');
+        try { ff.kill('SIGKILL'); } catch (_e) {}
     });
 });
 
