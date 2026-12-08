@@ -7,6 +7,8 @@ const { WebSocketServer, WebSocket } = require('ws');
 const PORT = process.env.PORT || 3000;
 const MUSIC_API_BASE = (process.env.MUSIC_API_URL || 'https://zingmp3-api-robot.vercel.app').replace(/\/+$/, '');
 const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
+const TV_FRAME_W = Number.parseInt(process.env.TV_FRAME_W || '160', 10) || 160;
+const TV_FRAME_H = Number.parseInt(process.env.TV_FRAME_H || '120', 10) || 120;
 
 const app = express();
 app.use(express.json());
@@ -107,13 +109,15 @@ function buildRobotTvAudioUrl(rawUrl, req = null) {
     const trimmed = String(rawUrl || '').trim();
     if (!trimmed) return '';
     if (/\.mp3(\?|$)/i.test(trimmed)) return trimmed;
+
     const base = getPublicBaseUrl(req);
     return `${base}/api/tv-audio?url=${encodeURIComponent(trimmed)}`;
 }
 
-function buildRobotTvRgb565Url(rawUrl, req = null, width = 160, height = 120) {
+function buildRobotTvRgb565Url(rawUrl, req = null, width = TV_FRAME_W, height = TV_FRAME_H) {
     const trimmed = String(rawUrl || '').trim();
     if (!trimmed) return '';
+
     const base = getPublicBaseUrl(req);
     return `${base}/api/tv-rgb565?url=${encodeURIComponent(trimmed)}&w=${width}&h=${height}`;
 }
@@ -138,7 +142,7 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
         timestamp: Date.now()
     });
 
-    // 2. Gửi gói điều khiển trực tiếp xuống ESP32-S3 dùng luồng MP3 đã chuyển đổi + URL ảnh RGB565 cho LCD
+    // 2. Gửi gói điều khiển trực tiếp xuống ESP32-S3 dùng luồng MP3 đã chuyển đổi + URL RGB565 cho LCD
     const directSent = sendToRobot({
         type: 'tv_control',
         action: isStop ? 'stop' : 'play',
@@ -166,7 +170,7 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
     };
 }
 
-function captureTvJpegFrame(streamUrl, { width = 160, height = 120, quality = 6, timeoutMs = 8000 } = {}) {
+function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, quality = 6, timeoutMs = 8000 } = {}) {
     return new Promise((resolve, reject) => {
         const args = [
             '-nostdin',
@@ -221,7 +225,7 @@ function captureTvJpegFrame(streamUrl, { width = 160, height = 120, quality = 6,
     });
 }
 
-function captureTvRgb565Frame(streamUrl, { width = 160, height = 120, timeoutMs = 8000 } = {}) {
+function captureTvRgb565Frame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, timeoutMs = 8000 } = {}) {
     return new Promise((resolve, reject) => {
         const args = [
             '-nostdin',
@@ -291,8 +295,8 @@ app.get('/api/tv-frame', async (req, res) => {
         return res.status(400).json({ ok: false, error: 'URL stream không hợp lệ' });
     }
 
-    const width = clampInt(req.query.w, 64, 320, 160);
-    const height = clampInt(req.query.h, 64, 240, 120);
+    const width = clampInt(req.query.w, 64, 320, TV_FRAME_W);
+    const height = clampInt(req.query.h, 64, 240, TV_FRAME_H);
     const quality = clampInt(req.query.q, 2, 15, 6);
 
     try {
@@ -324,8 +328,8 @@ app.get('/api/tv-rgb565', async (req, res) => {
         return res.status(400).json({ ok: false, error: 'URL stream không hợp lệ' });
     }
 
-    const width = clampInt(req.query.w, 64, 320, 160);
-    const height = clampInt(req.query.h, 64, 240, 120);
+    const width = clampInt(req.query.w, 64, 320, TV_FRAME_W);
+    const height = clampInt(req.query.h, 64, 240, TV_FRAME_H);
 
     try {
         const rgb565Buffer = await captureTvRgb565Frame(streamUrl, {
