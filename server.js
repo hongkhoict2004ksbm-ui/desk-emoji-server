@@ -9,6 +9,7 @@ const MUSIC_API_BASE = (process.env.MUSIC_API_URL || 'https://zingmp3-api-robot.
 const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
 const TV_FRAME_W = Number.parseInt(process.env.TV_FRAME_W || '160', 10) || 160;
 const TV_FRAME_H = Number.parseInt(process.env.TV_FRAME_H || '120', 10) || 120;
+const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS || '12000', 10) || 12000;
 
 const app = express();
 app.use(express.json());
@@ -35,6 +36,17 @@ function clampInt(val, min, max, fallback) {
     const num = Number.parseInt(val, 10);
     if (Number.isNaN(num)) return fallback;
     return Math.min(max, Math.max(min, num));
+}
+
+function safeKillProcess(child, signal = 'SIGKILL') {
+    if (!child) return;
+    try {
+        if (!child.killed && child.exitCode === null) {
+            child.kill(signal);
+        }
+    } catch (_err) {
+        // Bỏ qua nếu tiến trình đã kết thúc
+    }
 }
 
 function getPublicBaseUrl(req = null) {
@@ -131,7 +143,6 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
     const robotAudioUrl = isStop ? '' : buildRobotTvAudioUrl(currentTvState.url, req);
     const robotRgb565Url = isStop ? '' : buildRobotTvRgb565Url(currentTvState.url, req);
 
-    // 1. Đồng bộ tới toàn bộ Web UI đang mở (giữ URL gốc để trình duyệt phát HLS/video)
     broadcastToUi({
         type: 'tv_command',
         action: isStop ? 'stop' : 'play',
@@ -142,7 +153,6 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
         timestamp: Date.now()
     });
 
-    // 2. Gửi gói điều khiển trực tiếp xuống ESP32-S3 dùng luồng MP3 đã chuyển đổi + URL RGB565 cho LCD
     const directSent = sendToRobot({
         type: 'tv_control',
         action: isStop ? 'stop' : 'play',
@@ -151,7 +161,6 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
         rgb565Url: robotRgb565Url
     });
 
-    // 3. Đồng thời gọi MCP tool tương ứng trên firmware ESP32-S3
     const mcpResult = isStop
         ? callMcpTool('self.tv.stop', {})
         : callMcpTool('self.tv.play_channel', {
@@ -170,14 +179,23 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
     };
 }
 
-function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, quality = 6, timeoutMs = 8000 } = {}) {
+function buildProbeInputArgs(streamUrl) {
+    return [
+        '-nostdin',
+        '-loglevel', 'error',
+        '-analyzeduration', '3000000',
+        '-probesize', '3000000',
+        '-fflags', '+genpts+discardcorrupt',
+        '-user_agent', 'Mozilla/5.0',
+        '-rw_timeout', '8000000',
+        '-i', streamUrl
+    ];
+}
+
+function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, quality = 6, timeoutMs = TV_CAPTURE_TIMEOUT_MS } = {}) {
     return new Promise((resolve, reject) => {
         const args = [
-            '-nostdin',
-            '-loglevel', 'error',
-            '-user_agent', 'Mozilla/5.0',
-            '-rw_timeout', '5000000',
-            '-i', streamUrl,
+            ...buildProbeInputArgs(streamUrl),
             '-an',
             '-frames:v', '1',
             '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
@@ -195,7 +213,7 @@ function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H
         const timer = setTimeout(() => {
             if (!settled) {
                 settled = true;
-                ff.kill('SIGKILL');
+                safeKillProcess(ff, 'SIGKILL');
                 reject(new Error('ffmpeg capture jpeg timeout'));
             }
         }, timeoutMs);
@@ -225,14 +243,10 @@ function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H
     });
 }
 
-function captureTvRgb565Frame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, timeoutMs = 8000 } = {}) {
+function captureTvRgb565Frame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, timeoutMs = TV_CAPTURE_TIMEOUT_MS } = {}) {
     return new Promise((resolve, reject) => {
         const args = [
-            '-nostdin',
-            '-loglevel', 'error',
-            '-user_agent', 'Mozilla/5.0',
-            '-rw_timeout', '5000000',
-            '-i', streamUrl,
+            ...buildProbeInputArgs(streamUrl),
             '-an',
             '-frames:v', '1',
             '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
@@ -251,7 +265,7 @@ function captureTvRgb565Frame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME
         const timer = setTimeout(() => {
             if (!settled) {
                 settled = true;
-                ff.kill('SIGKILL');
+                safeKillProcess(ff, 'SIGKILL');
                 reject(new Error('ffmpeg capture rgb565 timeout'));
             }
         }, timeoutMs);
@@ -304,7 +318,7 @@ app.get('/api/tv-frame', async (req, res) => {
             width,
             height,
             quality,
-            timeoutMs: 8000
+            timeoutMs: TV_CAPTURE_TIMEOUT_MS
         });
         res.set({
             'Content-Type': 'image/jpeg',
@@ -335,7 +349,7 @@ app.get('/api/tv-rgb565', async (req, res) => {
         const rgb565Buffer = await captureTvRgb565Frame(streamUrl, {
             width,
             height,
-            timeoutMs: 8000
+            timeoutMs: TV_CAPTURE_TIMEOUT_MS
         });
         res.set({
             'Content-Type': 'application/octet-stream',
@@ -407,7 +421,7 @@ app.get('/api/tv-audio', (req, res) => {
     });
 
     req.on('close', () => {
-        ff.kill('SIGKILL');
+        safeKillProcess(ff, 'SIGKILL');
     });
 });
 
