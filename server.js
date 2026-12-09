@@ -309,7 +309,7 @@ app.get('/api/tv-frame', async (req, res) => {
         return res.status(400).json({ ok: false, error: 'URL stream không hợp lệ' });
     }
 
-    const width = clampInt(req.query.w, 64, 320, TV_FRAME_W);
+    const width = clampInt(req.query.w, 64, 240, TV_FRAME_W);
     const height = clampInt(req.query.h, 64, 240, TV_FRAME_H);
     const quality = clampInt(req.query.q, 2, 15, 6);
 
@@ -342,7 +342,7 @@ app.get('/api/tv-rgb565', async (req, res) => {
         return res.status(400).json({ ok: false, error: 'URL stream không hợp lệ' });
     }
 
-    const width = clampInt(req.query.w, 64, 320, TV_FRAME_W);
+    const width = clampInt(req.query.w, 64, 240, TV_FRAME_W);
     const height = clampInt(req.query.h, 64, 240, TV_FRAME_H);
 
     try {
