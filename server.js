@@ -9,8 +9,9 @@ const MUSIC_API_BASE = (process.env.MUSIC_API_URL || 'https://zingmp3-api-robot.
 const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
 const TV_FRAME_W = Number.parseInt(process.env.TV_FRAME_W || '160', 10) || 160;
 const TV_FRAME_H = Number.parseInt(process.env.TV_FRAME_H || '120', 10) || 120;
-const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS || '18000', 10) || 18000;
-const TV_RGB565_CACHE_TTL_MS = Number.parseInt(process.env.TV_RGB565_CACHE_TTL_MS || '1500', 10) || 1500;
+const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS || '10000', 10) || 10000;
+const TV_RGB565_CACHE_TTL_MS = Number.parseInt(process.env.TV_RGB565_CACHE_TTL_MS || '1000', 10) || 1000;
+const TV_PROBE_US = Number.parseInt(process.env.TV_PROBE_US || '1500000', 10) || 1500000;
 const TV_USER_AGENT =
     process.env.TV_USER_AGENT ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -59,6 +60,15 @@ function safeKillProcess(child, signal = 'SIGKILL') {
     }
 }
 
+function pruneExpiredCache(now = Date.now()) {
+    const maxAge = Math.max(TV_RGB565_CACHE_TTL_MS * 4, 8000);
+    for (const [key, entry] of tvRgb565Cache.entries()) {
+        if (!entry || (now - entry.ts) > maxAge) {
+            tvRgb565Cache.delete(key);
+        }
+    }
+}
+
 function buildStreamHeaders(streamUrl) {
     let origin = '';
     let referer = '';
@@ -82,12 +92,19 @@ function buildStreamHeaders(streamUrl) {
     return lines.join('\r\n');
 }
 
-function buildProbeInputArgs(streamUrl, { reconnect = false } = {}) {
+function buildProbeInputArgs(
+    streamUrl,
+    {
+        reconnect = false,
+        probeUs = 4000000,
+        rwTimeoutUs = 8000000
+    } = {}
+) {
     const args = [
         '-nostdin',
         '-loglevel', 'error',
-        '-analyzeduration', '4000000',
-        '-probesize', '4000000',
+        '-analyzeduration', String(probeUs),
+        '-probesize', String(probeUs),
         '-fflags', '+genpts+discardcorrupt',
         '-user_agent', TV_USER_AGENT
     ];
@@ -101,7 +118,7 @@ function buildProbeInputArgs(streamUrl, { reconnect = false } = {}) {
         args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3');
     }
 
-    args.push('-rw_timeout', '12000000', '-i', streamUrl);
+    args.push('-rw_timeout', String(rwTimeoutUs), '-i', streamUrl);
     return args;
 }
 
@@ -238,7 +255,11 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
 function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, quality = 6, timeoutMs = TV_CAPTURE_TIMEOUT_MS } = {}) {
     return new Promise((resolve, reject) => {
         const args = [
-            ...buildProbeInputArgs(streamUrl, { reconnect: false }),
+            ...buildProbeInputArgs(streamUrl, {
+                reconnect: false,
+                probeUs: TV_PROBE_US,
+                rwTimeoutUs: Math.max(3000000, (timeoutMs - 1500) * 1000)
+            }),
             '-an',
             '-frames:v', '1',
             '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
@@ -289,7 +310,11 @@ function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H
 function captureTvRgb565FrameRaw(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, timeoutMs = TV_CAPTURE_TIMEOUT_MS } = {}) {
     return new Promise((resolve, reject) => {
         const args = [
-            ...buildProbeInputArgs(streamUrl, { reconnect: false }),
+            ...buildProbeInputArgs(streamUrl, {
+                reconnect: false,
+                probeUs: TV_PROBE_US,
+                rwTimeoutUs: Math.max(3000000, (timeoutMs - 1500) * 1000)
+            }),
             '-an',
             '-frames:v', '1',
             '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
@@ -347,8 +372,10 @@ function captureTvRgb565FrameRaw(streamUrl, { width = TV_FRAME_W, height = TV_FR
 }
 
 async function getCachedTvRgb565Frame(streamUrl, width, height) {
-    const cacheKey = `${streamUrl}|${width}|${height}`;
     const now = Date.now();
+    pruneExpiredCache(now);
+
+    const cacheKey = `${streamUrl}|${width}|${height}`;
     const cached = tvRgb565Cache.get(cacheKey);
     if (cached && (now - cached.ts) <= TV_RGB565_CACHE_TTL_MS) {
         return cached.buffer;
@@ -451,7 +478,11 @@ app.get('/api/tv-audio', (req, res) => {
     });
 
     const args = [
-        ...buildProbeInputArgs(streamUrl, { reconnect: true }),
+        ...buildProbeInputArgs(streamUrl, {
+            reconnect: true,
+            probeUs: 3000000,
+            rwTimeoutUs: 12000000
+        }),
         '-vn',
         '-ac', '1',
         '-ar', '24000',
