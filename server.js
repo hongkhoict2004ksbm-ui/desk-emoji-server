@@ -9,9 +9,10 @@ const MUSIC_API_BASE = (process.env.MUSIC_API_URL || 'https://zingmp3-api-robot.
 const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
 const TV_FRAME_W = Number.parseInt(process.env.TV_FRAME_W || '160', 10) || 160;
 const TV_FRAME_H = Number.parseInt(process.env.TV_FRAME_H || '120', 10) || 120;
-const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS || '10000', 10) || 10000;
-const TV_RGB565_CACHE_TTL_MS = Number.parseInt(process.env.TV_RGB565_CACHE_TTL_MS || '1000', 10) || 1000;
-const TV_PROBE_US = Number.parseInt(process.env.TV_PROBE_US || '1500000', 10) || 1500000;
+const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS || '9000', 10) || 9000;
+const TV_RGB565_CACHE_TTL_MS = Number.parseInt(process.env.TV_RGB565_CACHE_TTL_MS || '2000', 10) || 2000;
+const TV_STALE_MAX_AGE_MS = Number.parseInt(process.env.TV_STALE_MAX_AGE_MS || '20000', 10) || 20000;
+const TV_PROBE_US = Number.parseInt(process.env.TV_PROBE_US || '1200000', 10) || 1200000;
 const TV_USER_AGENT =
     process.env.TV_USER_AGENT ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -61,9 +62,9 @@ function safeKillProcess(child, signal = 'SIGKILL') {
 }
 
 function pruneExpiredCache(now = Date.now()) {
-    const maxAge = Math.max(TV_RGB565_CACHE_TTL_MS * 4, 8000);
+    const maxAge = Math.max(TV_STALE_MAX_AGE_MS, TV_RGB565_CACHE_TTL_MS * 4, 15000);
     for (const [key, entry] of tvRgb565Cache.entries()) {
-        if (!entry || (now - entry.ts) > maxAge) {
+        if (!entry || (now - entry.lastSeenTs) > maxAge) {
             tvRgb565Cache.delete(key);
         }
     }
@@ -376,13 +377,24 @@ async function getCachedTvRgb565Frame(streamUrl, width, height) {
     pruneExpiredCache(now);
 
     const cacheKey = `${streamUrl}|${width}|${height}`;
-    const cached = tvRgb565Cache.get(cacheKey);
-    if (cached && (now - cached.ts) <= TV_RGB565_CACHE_TTL_MS) {
-        return cached.buffer;
+    const existing = tvRgb565Cache.get(cacheKey);
+    if (existing) {
+        existing.lastSeenTs = now;
+        if ((now - existing.ts) <= TV_RGB565_CACHE_TTL_MS && existing.buffer) {
+            return { buffer: existing.buffer, stale: false };
+        }
     }
 
     if (tvRgb565InFlight.has(cacheKey)) {
-        return tvRgb565InFlight.get(cacheKey);
+        try {
+            const buf = await tvRgb565InFlight.get(cacheKey);
+            return { buffer: buf, stale: false };
+        } catch (err) {
+            if (existing && existing.buffer && (Date.now() - existing.ts) <= TV_STALE_MAX_AGE_MS) {
+                return { buffer: existing.buffer, stale: true, error: err };
+            }
+            throw err;
+        }
     }
 
     const promise = captureTvRgb565FrameRaw(streamUrl, {
@@ -391,7 +403,8 @@ async function getCachedTvRgb565Frame(streamUrl, width, height) {
         timeoutMs: TV_CAPTURE_TIMEOUT_MS
     })
         .then((buf) => {
-            tvRgb565Cache.set(cacheKey, { buffer: buf, ts: Date.now() });
+            const ts = Date.now();
+            tvRgb565Cache.set(cacheKey, { buffer: buf, ts, lastSeenTs: ts });
             return buf;
         })
         .finally(() => {
@@ -399,7 +412,16 @@ async function getCachedTvRgb565Frame(streamUrl, width, height) {
         });
 
     tvRgb565InFlight.set(cacheKey, promise);
-    return promise;
+
+    try {
+        const buf = await promise;
+        return { buffer: buf, stale: false };
+    } catch (err) {
+        if (existing && existing.buffer && (Date.now() - existing.ts) <= TV_STALE_MAX_AGE_MS) {
+            return { buffer: existing.buffer, stale: true, error: err };
+        }
+        throw err;
+    }
 }
 
 app.get('/api/tv-frame', async (req, res) => {
@@ -445,12 +467,20 @@ app.get('/api/tv-rgb565', async (req, res) => {
     const height = clampInt(req.query.h, 64, 240, TV_FRAME_H);
 
     try {
-        const rgb565Buffer = await getCachedTvRgb565Frame(streamUrl, width, height);
+        const { buffer: rgb565Buffer, stale, error: staleErr } = await getCachedTvRgb565Frame(
+            streamUrl,
+            width,
+            height
+        );
+        if (stale && staleErr) {
+            console.warn('[FFMPEG TV RGB565 STALE]', staleErr.message);
+        }
         res.set({
             'Content-Type': 'application/octet-stream',
             'X-Frame-Width': String(width),
             'X-Frame-Height': String(height),
             'X-Pixel-Format': 'RGB565LE',
+            'X-Frame-Stale': stale ? '1' : '0',
             'Content-Length': String(rgb565Buffer.length),
             'Cache-Control': 'no-store, no-cache, must-revalidate'
         });
