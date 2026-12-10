@@ -9,12 +9,12 @@ const MUSIC_API_BASE = (process.env.MUSIC_API_URL || 'https://zingmp3-api-robot.
 const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
 const TV_FRAME_W = Number.parseInt(process.env.TV_FRAME_W || '160', 10) || 160;
 const TV_FRAME_H = Number.parseInt(process.env.TV_FRAME_H || '120', 10) || 120;
-const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS || '10000', 10) || 10000;
-const TV_RGB565_CACHE_TTL_MS = Number.parseInt(process.env.TV_RGB565_CACHE_TTL_MS || '1500', 10) || 1500;
-const TV_STALE_MAX_AGE_MS = Number.parseInt(process.env.TV_STALE_MAX_AGE_MS || '25000', 10) || 25000;
-const TV_BG_FPS = Number.parseFloat(process.env.TV_BG_FPS || '2') || 2;
-const TV_BG_IDLE_TIMEOUT_MS = Number.parseInt(process.env.TV_BG_IDLE_TIMEOUT_MS || '25000', 10) || 25000;
-const TV_BG_RESTART_DELAY_MS = Number.parseInt(process.env.TV_BG_RESTART_DELAY_MS || '1500', 10) || 1500;
+const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS || '11000', 10) || 11000;
+const TV_RGB565_CACHE_TTL_MS = Number.parseInt(process.env.TV_RGB565_CACHE_TTL_MS || '2500', 10) || 2500;
+const TV_STALE_MAX_AGE_MS = Number.parseInt(process.env.TV_STALE_MAX_AGE_MS || '30000', 10) || 30000;
+const TV_BG_FPS = Number.parseFloat(process.env.TV_BG_FPS || '1') || 1;
+const TV_BG_IDLE_TIMEOUT_MS = Number.parseInt(process.env.TV_BG_IDLE_TIMEOUT_MS || '60000', 10) || 60000;
+const TV_BG_RESTART_DELAY_MS = Number.parseInt(process.env.TV_BG_RESTART_DELAY_MS || '2500', 10) || 2500;
 const TV_PROBE_US = Number.parseInt(process.env.TV_PROBE_US || '1500000', 10) || 1500000;
 const TV_USER_AGENT =
     process.env.TV_USER_AGENT ||
@@ -39,7 +39,7 @@ let currentTvState = {
     url: ''
 };
 
-// Quản lý worker ffmpeg chạy nền theo key (url|w|h)
+// Trên cấu hình yếu (0.1 CPU / 512 MB RAM), chỉ giữ tối đa 1 worker RGB565 để tránh chạy chồng ffmpeg
 const tvRgb565Workers = new Map();
 
 function isValidHttpUrl(rawUrl) {
@@ -52,10 +52,10 @@ function clampInt(val, min, max, fallback) {
     return Math.min(max, Math.max(min, num));
 }
 
-function clampFps(val, fallback = 2) {
+function clampFps(val, fallback = 1) {
     const num = Number.parseFloat(val);
     if (Number.isNaN(num) || num <= 0) return fallback;
-    return Math.min(10, Math.max(0.5, num));
+    return Math.min(3, Math.max(0.5, num));
 }
 
 function safeKillProcess(child, signal = 'SIGKILL') {
@@ -67,6 +67,13 @@ function safeKillProcess(child, signal = 'SIGKILL') {
     } catch (_err) {
         // Bỏ qua nếu tiến trình đã kết thúc
     }
+}
+
+function appendBoundedError(prevErr, rawMsg, maxLen = 300) {
+    const clean = String(rawMsg || '').trim();
+    if (!clean) return prevErr;
+    const clipped = clean.length > maxLen ? clean.slice(-maxLen) : clean;
+    return new Error(clipped);
 }
 
 function buildStreamHeaders(streamUrl) {
@@ -96,16 +103,18 @@ function buildProbeInputArgs(
     streamUrl,
     {
         reconnect = false,
-        probeUs = 4000000,
-        rwTimeoutUs = 8000000
+        probeUs = 1500000,
+        rwTimeoutUs = 10000000
     } = {}
 ) {
     const args = [
         '-nostdin',
         '-loglevel', 'error',
+        '-threads', '1',
         '-analyzeduration', String(probeUs),
         '-probesize', String(probeUs),
         '-fflags', '+genpts+discardcorrupt',
+        '-err_detect', 'ignore_err',
         '-user_agent', TV_USER_AGENT
     ];
 
@@ -213,6 +222,12 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
         ? { playing: false, channel: '', url: '' }
         : { playing: true, channel: String(channel || ''), url: String(url || '') };
 
+    if (isStop) {
+        for (const key of Array.from(tvRgb565Workers.keys())) {
+            stopBackgroundWorker(key);
+        }
+    }
+
     const robotAudioUrl = isStop ? '' : buildRobotTvAudioUrl(currentTvState.url, req);
     const robotRgb565Url = isStop ? '' : buildRobotTvRgb565Url(currentTvState.url, req);
 
@@ -252,13 +267,13 @@ function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = n
     };
 }
 
-function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, quality = 6, timeoutMs = TV_CAPTURE_TIMEOUT_MS } = {}) {
+function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, quality = 7, timeoutMs = TV_CAPTURE_TIMEOUT_MS } = {}) {
     return new Promise((resolve, reject) => {
         const args = [
             ...buildProbeInputArgs(streamUrl, {
                 reconnect: false,
                 probeUs: TV_PROBE_US,
-                rwTimeoutUs: Math.max(3000000, (timeoutMs - 1500) * 1000)
+                rwTimeoutUs: Math.max(4000000, (timeoutMs - 1500) * 1000)
             }),
             '-an',
             '-frames:v', '1',
@@ -284,7 +299,9 @@ function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H
 
         ff.stdout.on('data', (chunk) => chunks.push(chunk));
         ff.stderr.on('data', (chunk) => {
-            stderr += chunk.toString('utf8');
+            if (stderr.length < 1024) {
+                stderr += chunk.toString('utf8');
+            }
         });
         ff.on('error', (err) => {
             if (!settled) {
@@ -321,13 +338,30 @@ function stopBackgroundWorker(cacheKey) {
     }
     safeKillProcess(worker.proc, 'SIGKILL');
     worker.proc = null;
+    worker.partialBuf = Buffer.alloc(0);
+    worker.latestBuffer = null;
+    if (worker.waiters.length > 0) {
+        const pending = worker.waiters.splice(0, worker.waiters.length);
+        for (const w of pending) {
+            clearTimeout(w.timer);
+            w.reject(new Error('worker stopped'));
+        }
+    }
     tvRgb565Workers.delete(cacheKey);
+}
+
+function stopOtherBackgroundWorkers(keepKey) {
+    for (const key of Array.from(tvRgb565Workers.keys())) {
+        if (key !== keepKey) {
+            stopBackgroundWorker(key);
+        }
+    }
 }
 
 function startBackgroundFfmpegProcess(worker) {
     if (worker.stopped || worker.proc) return;
 
-    const fps = clampFps(TV_BG_FPS, 2);
+    const fps = clampFps(TV_BG_FPS, 1);
     const args = [
         ...buildProbeInputArgs(worker.streamUrl, {
             reconnect: true,
@@ -336,6 +370,7 @@ function startBackgroundFfmpegProcess(worker) {
         }),
         '-an',
         '-vf', `fps=${fps},scale=${worker.width}:${worker.height}:force_original_aspect_ratio=decrease,pad=${worker.width}:${worker.height}:(ow-iw)/2:(oh-ih)/2:black`,
+        '-threads', '1',
         '-pix_fmt', 'rgb565le',
         '-f', 'rawvideo',
         'pipe:1'
@@ -375,13 +410,15 @@ function startBackgroundFfmpegProcess(worker) {
     ff.stderr.on('data', (chunk) => {
         const msg = chunk.toString('utf8').trim();
         if (msg) {
-            worker.lastError = new Error(msg);
-            console.error(`[FFMPEG BG RGB565 ${worker.cacheKey}]`, msg);
+            worker.lastError = appendBoundedError(worker.lastError, msg);
+            if (worker.frameCount === 0 || worker.frameCount % 15 === 0) {
+                console.error(`[FFMPEG BG RGB565 ${worker.cacheKey}]`, msg.slice(-240));
+            }
         }
     });
 
     ff.on('error', (err) => {
-        worker.lastError = err;
+        worker.lastError = appendBoundedError(worker.lastError, err.message);
         console.error(`[FFMPEG BG RGB565 ${worker.cacheKey}] Spawn error:`, err.message);
     });
 
@@ -393,7 +430,7 @@ function startBackgroundFfmpegProcess(worker) {
         if (!worker.lastError) {
             worker.lastError = new Error(`ffmpeg background exited with code ${code}`);
         }
-        console.warn(`[FFMPEG BG RGB565 ${worker.cacheKey}] Exited (${code}), scheduling restart...`);
+        console.warn(`[FFMPEG BG RGB565 ${worker.cacheKey}] Exited (${code}), restarting in ${TV_BG_RESTART_DELAY_MS}ms`);
 
         if (!worker.restartTimer) {
             worker.restartTimer = setTimeout(() => {
@@ -410,6 +447,8 @@ function startBackgroundFfmpegProcess(worker) {
 
 function getOrCreateBackgroundWorker(streamUrl, width, height) {
     const cacheKey = `${streamUrl}|${width}|${height}`;
+    stopOtherBackgroundWorkers(cacheKey);
+
     let worker = tvRgb565Workers.get(cacheKey);
     if (!worker) {
         worker = {
@@ -437,7 +476,7 @@ function getOrCreateBackgroundWorker(streamUrl, width, height) {
                 console.log(`[FFMPEG BG RGB565 ${cacheKey}] Idle timeout, stopping worker`);
                 stopBackgroundWorker(cacheKey);
             }
-        }, 5000);
+        }, 10000);
 
         tvRgb565Workers.set(cacheKey, worker);
     }
@@ -503,7 +542,7 @@ app.get('/api/tv-frame', async (req, res) => {
 
     const width = clampInt(req.query.w, 64, 240, TV_FRAME_W);
     const height = clampInt(req.query.h, 64, 240, TV_FRAME_H);
-    const quality = clampInt(req.query.q, 2, 15, 6);
+    const quality = clampInt(req.query.q, 2, 15, 7);
 
     try {
         const jpegBuffer = await captureTvJpegFrame(streamUrl, {
@@ -581,13 +620,14 @@ app.get('/api/tv-audio', (req, res) => {
     const args = [
         ...buildProbeInputArgs(streamUrl, {
             reconnect: true,
-            probeUs: 3000000,
+            probeUs: 2000000,
             rwTimeoutUs: 12000000
         }),
         '-vn',
         '-ac', '1',
         '-ar', '24000',
-        '-b:a', '96k',
+        '-b:a', '64k',
+        '-threads', '1',
         '-f', 'mp3',
         'pipe:1'
     ];
@@ -596,7 +636,7 @@ app.get('/api/tv-audio', (req, res) => {
     ff.stdout.pipe(res);
 
     ff.stderr.on('data', (chunk) => {
-        console.error('[FFMPEG TV]', chunk.toString('utf8').trim());
+        console.error('[FFMPEG TV]', chunk.toString('utf8').trim().slice(-240));
     });
 
     ff.on('error', (err) => {
