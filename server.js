@@ -9,10 +9,13 @@ const MUSIC_API_BASE = (process.env.MUSIC_API_URL || 'https://zingmp3-api-robot.
 const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
 const TV_FRAME_W = Number.parseInt(process.env.TV_FRAME_W || '160', 10) || 160;
 const TV_FRAME_H = Number.parseInt(process.env.TV_FRAME_H || '120', 10) || 120;
-const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS || '9000', 10) || 9000;
-const TV_RGB565_CACHE_TTL_MS = Number.parseInt(process.env.TV_RGB565_CACHE_TTL_MS || '2000', 10) || 2000;
-const TV_STALE_MAX_AGE_MS = Number.parseInt(process.env.TV_STALE_MAX_AGE_MS || '20000', 10) || 20000;
-const TV_PROBE_US = Number.parseInt(process.env.TV_PROBE_US || '1200000', 10) || 1200000;
+const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS || '10000', 10) || 10000;
+const TV_RGB565_CACHE_TTL_MS = Number.parseInt(process.env.TV_RGB565_CACHE_TTL_MS || '1500', 10) || 1500;
+const TV_STALE_MAX_AGE_MS = Number.parseInt(process.env.TV_STALE_MAX_AGE_MS || '25000', 10) || 25000;
+const TV_BG_FPS = Number.parseFloat(process.env.TV_BG_FPS || '2') || 2;
+const TV_BG_IDLE_TIMEOUT_MS = Number.parseInt(process.env.TV_BG_IDLE_TIMEOUT_MS || '25000', 10) || 25000;
+const TV_BG_RESTART_DELAY_MS = Number.parseInt(process.env.TV_BG_RESTART_DELAY_MS || '1500', 10) || 1500;
+const TV_PROBE_US = Number.parseInt(process.env.TV_PROBE_US || '1500000', 10) || 1500000;
 const TV_USER_AGENT =
     process.env.TV_USER_AGENT ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -36,9 +39,8 @@ let currentTvState = {
     url: ''
 };
 
-// Cache frame RGB565 theo key (url|w|h) và chống chạy trùng nhiều ffmpeg cho cùng 1 luồng
-const tvRgb565Cache = new Map();
-const tvRgb565InFlight = new Map();
+// Quản lý worker ffmpeg chạy nền theo key (url|w|h)
+const tvRgb565Workers = new Map();
 
 function isValidHttpUrl(rawUrl) {
     return /^https?:\/\//i.test(String(rawUrl || '').trim());
@@ -50,6 +52,12 @@ function clampInt(val, min, max, fallback) {
     return Math.min(max, Math.max(min, num));
 }
 
+function clampFps(val, fallback = 2) {
+    const num = Number.parseFloat(val);
+    if (Number.isNaN(num) || num <= 0) return fallback;
+    return Math.min(10, Math.max(0.5, num));
+}
+
 function safeKillProcess(child, signal = 'SIGKILL') {
     if (!child) return;
     try {
@@ -58,15 +66,6 @@ function safeKillProcess(child, signal = 'SIGKILL') {
         }
     } catch (_err) {
         // Bỏ qua nếu tiến trình đã kết thúc
-    }
-}
-
-function pruneExpiredCache(now = Date.now()) {
-    const maxAge = Math.max(TV_STALE_MAX_AGE_MS, TV_RGB565_CACHE_TTL_MS * 4, 15000);
-    for (const [key, entry] of tvRgb565Cache.entries()) {
-        if (!entry || (now - entry.lastSeenTs) > maxAge) {
-            tvRgb565Cache.delete(key);
-        }
     }
 }
 
@@ -308,117 +307,189 @@ function captureTvJpegFrame(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H
     });
 }
 
-function captureTvRgb565FrameRaw(streamUrl, { width = TV_FRAME_W, height = TV_FRAME_H, timeoutMs = TV_CAPTURE_TIMEOUT_MS } = {}) {
-    return new Promise((resolve, reject) => {
-        const args = [
-            ...buildProbeInputArgs(streamUrl, {
-                reconnect: false,
-                probeUs: TV_PROBE_US,
-                rwTimeoutUs: Math.max(3000000, (timeoutMs - 1500) * 1000)
-            }),
-            '-an',
-            '-frames:v', '1',
-            '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
-            '-pix_fmt', 'rgb565le',
-            '-f', 'rawvideo',
-            'pipe:1'
-        ];
+function stopBackgroundWorker(cacheKey) {
+    const worker = tvRgb565Workers.get(cacheKey);
+    if (!worker) return;
+    worker.stopped = true;
+    if (worker.restartTimer) {
+        clearTimeout(worker.restartTimer);
+        worker.restartTimer = null;
+    }
+    if (worker.idleTimer) {
+        clearInterval(worker.idleTimer);
+        worker.idleTimer = null;
+    }
+    safeKillProcess(worker.proc, 'SIGKILL');
+    worker.proc = null;
+    tvRgb565Workers.delete(cacheKey);
+}
 
-        const ff = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-        const expectedBytes = width * height * 2;
-        const chunks = [];
-        let totalBytes = 0;
-        let stderr = '';
-        let settled = false;
+function startBackgroundFfmpegProcess(worker) {
+    if (worker.stopped || worker.proc) return;
 
-        const timer = setTimeout(() => {
-            if (!settled) {
-                settled = true;
-                safeKillProcess(ff, 'SIGKILL');
-                reject(new Error('ffmpeg capture rgb565 timeout'));
+    const fps = clampFps(TV_BG_FPS, 2);
+    const args = [
+        ...buildProbeInputArgs(worker.streamUrl, {
+            reconnect: true,
+            probeUs: TV_PROBE_US,
+            rwTimeoutUs: 12000000
+        }),
+        '-an',
+        '-vf', `fps=${fps},scale=${worker.width}:${worker.height}:force_original_aspect_ratio=decrease,pad=${worker.width}:${worker.height}:(ow-iw)/2:(oh-ih)/2:black`,
+        '-pix_fmt', 'rgb565le',
+        '-f', 'rawvideo',
+        'pipe:1'
+    ];
+
+    const ff = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    worker.proc = ff;
+    worker.partialBuf = Buffer.alloc(0);
+
+    ff.stdout.on('data', (chunk) => {
+        if (worker.stopped) return;
+        worker.lastDataTs = Date.now();
+        worker.lastError = null;
+
+        worker.partialBuf = worker.partialBuf.length > 0
+            ? Buffer.concat([worker.partialBuf, chunk])
+            : chunk;
+
+        while (worker.partialBuf.length >= worker.expectedBytes) {
+            const frame = Buffer.from(worker.partialBuf.subarray(0, worker.expectedBytes));
+            worker.partialBuf = worker.partialBuf.subarray(worker.expectedBytes);
+            const now = Date.now();
+            worker.latestBuffer = frame;
+            worker.latestTs = now;
+            worker.frameCount += 1;
+
+            if (worker.waiters.length > 0) {
+                const pending = worker.waiters.splice(0, worker.waiters.length);
+                for (const w of pending) {
+                    clearTimeout(w.timer);
+                    w.resolve({ buffer: frame, stale: false });
+                }
             }
+        }
+    });
+
+    ff.stderr.on('data', (chunk) => {
+        const msg = chunk.toString('utf8').trim();
+        if (msg) {
+            worker.lastError = new Error(msg);
+            console.error(`[FFMPEG BG RGB565 ${worker.cacheKey}]`, msg);
+        }
+    });
+
+    ff.on('error', (err) => {
+        worker.lastError = err;
+        console.error(`[FFMPEG BG RGB565 ${worker.cacheKey}] Spawn error:`, err.message);
+    });
+
+    ff.on('close', (code) => {
+        worker.proc = null;
+        worker.partialBuf = Buffer.alloc(0);
+        if (worker.stopped) return;
+
+        if (!worker.lastError) {
+            worker.lastError = new Error(`ffmpeg background exited with code ${code}`);
+        }
+        console.warn(`[FFMPEG BG RGB565 ${worker.cacheKey}] Exited (${code}), scheduling restart...`);
+
+        if (!worker.restartTimer) {
+            worker.restartTimer = setTimeout(() => {
+                worker.restartTimer = null;
+                if (!worker.stopped && (Date.now() - worker.lastAccessTs) <= TV_BG_IDLE_TIMEOUT_MS) {
+                    startBackgroundFfmpegProcess(worker);
+                } else {
+                    stopBackgroundWorker(worker.cacheKey);
+                }
+            }, TV_BG_RESTART_DELAY_MS);
+        }
+    });
+}
+
+function getOrCreateBackgroundWorker(streamUrl, width, height) {
+    const cacheKey = `${streamUrl}|${width}|${height}`;
+    let worker = tvRgb565Workers.get(cacheKey);
+    if (!worker) {
+        worker = {
+            cacheKey,
+            streamUrl,
+            width,
+            height,
+            expectedBytes: width * height * 2,
+            proc: null,
+            partialBuf: Buffer.alloc(0),
+            latestBuffer: null,
+            latestTs: 0,
+            lastDataTs: 0,
+            lastAccessTs: Date.now(),
+            frameCount: 0,
+            lastError: null,
+            stopped: false,
+            restartTimer: null,
+            idleTimer: null,
+            waiters: []
+        };
+
+        worker.idleTimer = setInterval(() => {
+            if (Date.now() - worker.lastAccessTs > TV_BG_IDLE_TIMEOUT_MS) {
+                console.log(`[FFMPEG BG RGB565 ${cacheKey}] Idle timeout, stopping worker`);
+                stopBackgroundWorker(cacheKey);
+            }
+        }, 5000);
+
+        tvRgb565Workers.set(cacheKey, worker);
+    }
+
+    worker.lastAccessTs = Date.now();
+    if (!worker.proc && !worker.restartTimer && !worker.stopped) {
+        startBackgroundFfmpegProcess(worker);
+    }
+    return worker;
+}
+
+function waitForFirstFrame(worker, timeoutMs = TV_CAPTURE_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            const idx = worker.waiters.findIndex((item) => item.resolve === resolve);
+            if (idx !== -1) {
+                worker.waiters.splice(idx, 1);
+            }
+            reject(worker.lastError || new Error('ffmpeg background first frame timeout'));
         }, timeoutMs);
 
-        ff.stdout.on('data', (chunk) => {
-            chunks.push(chunk);
-            totalBytes += chunk.length;
-        });
-        ff.stderr.on('data', (chunk) => {
-            stderr += chunk.toString('utf8');
-        });
-        ff.on('error', (err) => {
-            if (!settled) {
-                settled = true;
+        worker.waiters.push({
+            timer,
+            resolve: (payload) => {
+                clearTimeout(timer);
+                resolve(payload);
+            },
+            reject: (err) => {
                 clearTimeout(timer);
                 reject(err);
-            }
-        });
-        ff.on('close', (code) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            const rawBuffer = Buffer.concat(chunks);
-            if (code === 0 && rawBuffer.length === expectedBytes) {
-                resolve(rawBuffer);
-            } else {
-                reject(
-                    new Error(
-                        stderr.trim() ||
-                        `ffmpeg exited with code ${code}, got ${totalBytes}/${expectedBytes} bytes`
-                    )
-                );
             }
         });
     });
 }
 
 async function getCachedTvRgb565Frame(streamUrl, width, height) {
+    const worker = getOrCreateBackgroundWorker(streamUrl, width, height);
     const now = Date.now();
-    pruneExpiredCache(now);
 
-    const cacheKey = `${streamUrl}|${width}|${height}`;
-    const existing = tvRgb565Cache.get(cacheKey);
-    if (existing) {
-        existing.lastSeenTs = now;
-        if ((now - existing.ts) <= TV_RGB565_CACHE_TTL_MS && existing.buffer) {
-            return { buffer: existing.buffer, stale: false };
-        }
+    if (worker.latestBuffer && (now - worker.latestTs) <= TV_RGB565_CACHE_TTL_MS) {
+        return { buffer: worker.latestBuffer, stale: false };
     }
 
-    if (tvRgb565InFlight.has(cacheKey)) {
-        try {
-            const buf = await tvRgb565InFlight.get(cacheKey);
-            return { buffer: buf, stale: false };
-        } catch (err) {
-            if (existing && existing.buffer && (Date.now() - existing.ts) <= TV_STALE_MAX_AGE_MS) {
-                return { buffer: existing.buffer, stale: true, error: err };
-            }
-            throw err;
-        }
+    if (worker.latestBuffer && (now - worker.latestTs) <= TV_STALE_MAX_AGE_MS && worker.proc) {
+        return { buffer: worker.latestBuffer, stale: true, error: worker.lastError };
     }
-
-    const promise = captureTvRgb565FrameRaw(streamUrl, {
-        width,
-        height,
-        timeoutMs: TV_CAPTURE_TIMEOUT_MS
-    })
-        .then((buf) => {
-            const ts = Date.now();
-            tvRgb565Cache.set(cacheKey, { buffer: buf, ts, lastSeenTs: ts });
-            return buf;
-        })
-        .finally(() => {
-            tvRgb565InFlight.delete(cacheKey);
-        });
-
-    tvRgb565InFlight.set(cacheKey, promise);
 
     try {
-        const buf = await promise;
-        return { buffer: buf, stale: false };
+        return await waitForFirstFrame(worker, TV_CAPTURE_TIMEOUT_MS);
     } catch (err) {
-        if (existing && existing.buffer && (Date.now() - existing.ts) <= TV_STALE_MAX_AGE_MS) {
-            return { buffer: existing.buffer, stale: true, error: err };
+        if (worker.latestBuffer && (Date.now() - worker.latestTs) <= TV_STALE_MAX_AGE_MS) {
+            return { buffer: worker.latestBuffer, stale: true, error: err };
         }
         throw err;
     }
@@ -553,6 +624,7 @@ app.get('/api/status', (_req, res) => {
         robotConnected: Boolean(robotSocket && robotSocket.readyState === WebSocket.OPEN),
         cameraEnabled: cameraStreamingEnabled,
         tvState: currentTvState,
+        rgb565Workers: tvRgb565Workers.size,
         uiClients: wssUi.clients.size
     });
 });
@@ -794,6 +866,13 @@ wssUi.on('connection', (ws, req) => {
             }));
         }
     });
+});
+
+process.on('SIGTERM', () => {
+    for (const key of Array.from(tvRgb565Workers.keys())) {
+        stopBackgroundWorker(key);
+    }
+    process.exit(0);
 });
 
 server.listen(PORT, '0.0.0.0', () => {
