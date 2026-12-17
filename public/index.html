@@ -513,6 +513,7 @@
           <select id="tvChannelSelect" style="flex:1; min-width:220px;" onchange="selectTvChannel()">
             <option value="">-- Chọn kênh có sẵn hoặc nhập URL tùy chỉnh --</option>
           </select>
+          <button onclick="importBundledTvPlaylist()">Nạp playlist M3U</button>
           <button class="primary" onclick="playTvStream({ fromUser: true })">Phát kênh</button>
           <button onclick="playNextTvChannel()">Kênh kế</button>
           <button onclick="toggleTvMute()">Tắt/Mở tiếng</button>
@@ -560,6 +561,7 @@
     let currentHistoryIndex = -1;
 
     const TV_CHANNELS_KEY = 'desk_emoji_tv_channels_v1';
+    const TV_PLAYLIST_IMPORTED_KEY = 'desk_emoji_tv_m3u_imported_v1';
     const DEFAULT_TV_CHANNELS = [];
     let tvChannels = loadTvChannels();
     let currentTvIndex = -1;
@@ -875,9 +877,61 @@
       try {
         const raw = localStorage.getItem(TV_CHANNELS_KEY);
         const parsed = JSON.parse(raw || 'null');
-        if (Array.isArray(parsed) && parsed.length) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       } catch (_) {}
       return [...DEFAULT_TV_CHANNELS];
+    }
+
+    function parseM3UChannels(text) {
+      const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+      const channels = [];
+      let metadata = '';
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (line.startsWith('#EXTINF:')) {
+          metadata = line;
+          continue;
+        }
+        if (line.startsWith('#')) continue;
+        if (!/^https?:\/\//i.test(line) || !metadata) {
+          metadata = '';
+          continue;
+        }
+        const comma = metadata.indexOf(',');
+        const name = comma >= 0 ? metadata.slice(comma + 1).trim() : '';
+        const groupMatch = metadata.match(/group-title="([^"]*)"/i);
+        const logoMatch = metadata.match(/tvg-logo="([^"]*)"/i);
+        channels.push({
+          name: name || `Kênh ${channels.length + 1}`,
+          url: line,
+          group: groupMatch ? groupMatch[1] : '',
+          logo: logoMatch ? logoMatch[1] : ''
+        });
+        metadata = '';
+      }
+      return channels;
+    }
+
+    async function importBundledTvPlaylist({ auto = false } = {}) {
+      try {
+        if (auto && localStorage.getItem(TV_PLAYLIST_IMPORTED_KEY) === '1') return;
+        const response = await fetch('/http-iptv.m3u', { cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const imported = parseM3UChannels(await response.text());
+        if (!imported.length) throw new Error('Playlist không có kênh hợp lệ');
+
+        const knownUrls = new Set(tvChannels.map((channel) => channel.url));
+        const additions = imported.filter((channel) => !knownUrls.has(channel.url));
+        tvChannels = [...tvChannels, ...additions];
+        saveTvChannels();
+        localStorage.setItem(TV_PLAYLIST_IMPORTED_KEY, '1');
+        renderTvChannelSelect();
+        renderTvChannelList();
+        log(`Đã nạp playlist M3U: ${imported.length} kênh, thêm mới ${additions.length} kênh.`);
+      } catch (error) {
+        if (!auto) log(`Không nạp được playlist M3U: ${error.message}`);
+      }
     }
 
     function saveTvChannels() {
@@ -1338,6 +1392,7 @@
     renderHistory();
     renderTvChannelSelect();
     renderTvChannelList();
+    importBundledTvPlaylist({ auto: true });
   </script>
 </body>
 </html>
