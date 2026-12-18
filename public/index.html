@@ -548,6 +548,7 @@
     ws.binaryType = 'arraybuffer';
 
     let fpsCount = 0;
+    let cameraFpsStarted = performance.now();
     let lastBlobUrl = null;
     let currentVolume = 60;
     let currentBrightness = 80;
@@ -573,9 +574,12 @@
     let lastTvNotifyKey = '';
     let lastTvNotifyTime = 0;
 
+    const cameraFrameTimes = [];
     setInterval(() => {
-      document.getElementById('camFps').textContent = String(fpsCount);
-      fpsCount = 0;
+      const now = performance.now();
+      while (cameraFrameTimes.length && now - cameraFrameTimes[0] >= 5000) cameraFrameTimes.shift();
+      const elapsed = Math.min(5000, Math.max(1000, now - cameraFpsStarted));
+      document.getElementById('camFps').textContent = (cameraFrameTimes.length * 1000 / elapsed).toFixed(1);
     }, 1000);
 
     function classifyLog(msg) {
@@ -1274,6 +1278,8 @@
         hintEl.textContent = 'Luồng camera đang tắt để tiết kiệm tài nguyên.';
         hintEl.style.display = 'block';
         fpsCount = 0;
+        cameraFrameTimes.length = 0;
+        cameraFpsStarted = performance.now();
         document.getElementById('camFps').textContent = '0';
       } else if (!imgEl.src) {
         hintEl.textContent = 'Đang chờ khung hình camera từ ESP32-S3...';
@@ -1312,6 +1318,8 @@
       img.style.display = 'block';
       hint.style.display = 'none';
       fpsCount++;
+      cameraFrameTimes.push(performance.now());
+      while (cameraFrameTimes.length > 300) cameraFrameTimes.shift();
     }
 
     ws.onopen = () => {
@@ -1331,7 +1339,8 @@
         const blob = new Blob([ev.data], { type: 'image/jpeg' });
         const url = URL.createObjectURL(blob);
         showCamera(url);
-        if (lastBlobUrl) setTimeout(() => URL.revokeObjectURL(lastBlobUrl), 400);
+        const previousUrl = lastBlobUrl;
+        if (previousUrl) setTimeout(() => URL.revokeObjectURL(previousUrl), 1000);
         lastBlobUrl = url;
         return;
       }
