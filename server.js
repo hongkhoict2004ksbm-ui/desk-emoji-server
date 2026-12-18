@@ -23,6 +23,15 @@ const TV_USER_AGENT =
 const TV_EXTRA_HEADERS = (process.env.TV_EXTRA_HEADERS || '').replace(/\\r\\n/g, '\r\n').trim();
 
 const app = express();
+app.post('/api/camera/frame', express.raw({ type: 'image/jpeg', limit: '128kb' }), (req, res) => {
+    const frame = req.body;
+    if (!Buffer.isBuffer(frame) || frame.length < 4 || frame[0] !== 0xff || frame[1] !== 0xd8 ||
+        frame[frame.length - 2] !== 0xff || frame[frame.length - 1] !== 0xd9) {
+        return res.status(400).json({ error: 'Ảnh JPEG không hợp lệ' });
+    }
+    if (cameraStreamingEnabled) broadcastToUi(frame, true);
+    return res.sendStatus(200);
+});
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
