@@ -161,7 +161,7 @@ function broadcastToUi(data, isBinary = false) {
     wssUi.clients.forEach((client) => {
         if (client.readyState === WebSocket.OPEN) {
             if (isBinary) {
-                if (client.bufferedAmount < 128 * 1024) {
+                if (client.bufferedAmount === 0) {
                     client.send(data, { binary: true });
                 }
             } else {
