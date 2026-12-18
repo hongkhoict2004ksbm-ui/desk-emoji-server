@@ -28,6 +28,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const server = http.createServer(app);
 const wssRobot = new WebSocketServer({ noServer: true });
+const wssCamera = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024, perMessageDeflate: false });
 const wssUi = new WebSocketServer({ noServer: true });
 
 let robotSocket = null;
@@ -740,7 +741,11 @@ app.post('/api/mcp', (req, res) => {
 server.on('upgrade', (request, socket, head) => {
     const cleanPath = (request.url || '').split('?')[0];
 
-    if (cleanPath === '/ws-robot') {
+    if (cleanPath === '/ws-camera') {
+        wssCamera.handleUpgrade(request, socket, head, (ws) => {
+            wssCamera.emit('connection', ws, request);
+        });
+    } else if (cleanPath === '/ws-robot') {
         wssRobot.handleUpgrade(request, socket, head, (ws) => {
             wssRobot.emit('connection', ws, request);
         });
@@ -751,6 +756,17 @@ server.on('upgrade', (request, socket, head) => {
     } else {
         socket.destroy();
     }
+});
+
+wssCamera.on('connection', (ws) => {
+    console.log('[CAMERA] Kết nối');
+    ws.on('error', (err) => console.warn('[CAMERA]', err.message));
+    ws.on('message', (data, isBinary) => {
+        if (!cameraStreamingEnabled || !isBinary || data.length < 4 ||
+            data[0] !== 0xff || data[1] !== 0xd8) return;
+        broadcastToUi(data, true);
+    });
+    ws.on('close', () => console.log('[CAMERA] Ngắt kết nối'));
 });
 
 wssRobot.on('connection', (ws, req) => {
