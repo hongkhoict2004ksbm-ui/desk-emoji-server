@@ -15,11 +15,13 @@ const TV_CAPTURE_TIMEOUT_MS = Number.parseInt(process.env.TV_CAPTURE_TIMEOUT_MS 
 const TV_RGB565_CACHE_TTL_MS = Number.parseInt(process.env.TV_RGB565_CACHE_TTL_MS || '2500', 10) || 2500;
 const TV_STALE_MAX_AGE_MS = Number.parseInt(process.env.TV_STALE_MAX_AGE_MS || '30000', 10) || 30000;
 const TV_BG_FPS = Number.parseFloat(process.env.TV_BG_FPS || '1') || 1;
-const TV_BG_IDLE_TIMEOUT_MS = Number.parseInt(process.env.TV_BG_IDLE_TIMEOUT_MS || '60000', 10) || 60000;
+const TV_BG_IDLE_TIMEOUT_MS = Number.parseInt(process.env.TV_BG_IDLE_TIMEOUT_MS || '300000', 10) || 300000;
 const TV_BG_RESTART_DELAY_MS = Number.parseInt(process.env.TV_BG_RESTART_DELAY_MS || '2500', 10) || 2500;
 const TV_PROBE_US = Number.parseInt(process.env.TV_PROBE_US || '1500000', 10) || 1500000;
 const TV_STREAM_HEARTBEAT_MS = Number.parseInt(process.env.TV_STREAM_HEARTBEAT_MS || '5000', 10);
 const TV_STREAM_MAX_QUEUED_FRAMES = Number.parseInt(process.env.TV_STREAM_MAX_QUEUED_FRAMES || '2', 10) || 2;
+const TV_AUDIO_RECONNECT_DELAY_MS = Number.parseInt(process.env.TV_AUDIO_RECONNECT_DELAY_MS || '1200', 10) || 1200;
+const TV_AUDIO_MAX_RETRIES = Number.parseInt(process.env.TV_AUDIO_MAX_RETRIES || '25', 10) || 25;
 const TV_USER_AGENT =
     process.env.TV_USER_AGENT ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -58,6 +60,23 @@ const tvRgb565Workers = new Map();
 
 function isValidHttpUrl(rawUrl) {
     return /^https?:\/\//i.test(String(rawUrl || '').trim());
+}
+
+function getClientIp(req) {
+    const xff = req?.headers?.['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+        return xff.split(',')[0].trim();
+    }
+    return req?.socket?.remoteAddress || 'unknown';
+}
+
+function touchActiveRgb565Workers() {
+    const now = Date.now();
+    for (const worker of tvRgb565Workers.values()) {
+        if (!worker.stopped) {
+            worker.lastAccessTs = now;
+        }
+    }
 }
 
 function clampInt(val, min, max, fallback) {
@@ -461,7 +480,8 @@ function startBackgroundFfmpegProcess(worker) {
         if (!worker.restartTimer) {
             worker.restartTimer = setTimeout(() => {
                 worker.restartTimer = null;
-                if (!worker.stopped && (Date.now() - worker.lastAccessTs) <= TV_BG_IDLE_TIMEOUT_MS) {
+                const isStillActive = currentTvState.playing || (Date.now() - worker.lastAccessTs) <= TV_BG_IDLE_TIMEOUT_MS;
+                if (!worker.stopped && isStillActive) {
                     startBackgroundFfmpegProcess(worker);
                 } else {
                     stopBackgroundWorker(worker.cacheKey);
@@ -499,6 +519,10 @@ function getOrCreateBackgroundWorker(streamUrl, width, height) {
         };
 
         worker.idleTimer = setInterval(() => {
+            if (currentTvState.playing && currentTvState.url === streamUrl) {
+                worker.lastAccessTs = Date.now();
+                return;
+            }
             if (Date.now() - worker.lastAccessTs > TV_BG_IDLE_TIMEOUT_MS) {
                 console.log(`[FFMPEG BG RGB565 ${cacheKey}] Idle timeout, stopping worker`);
                 stopBackgroundWorker(cacheKey);
@@ -623,6 +647,7 @@ app.get('/api/tv-rgb565-stream', (req, res) => {
     });
 
     req.socket?.setNoDelay?.(true);
+    req.socket?.setKeepAlive?.(true, 10000);
 
     let closed = false;
     let lastSentSeq = -1;
@@ -743,46 +768,87 @@ app.get('/api/tv-audio', (req, res) => {
         'Connection': 'keep-alive'
     });
 
-    const args = [
-        ...buildProbeInputArgs(streamUrl, {
-            reconnect: true,
-            probeUs: 2000000,
-            rwTimeoutUs: 12000000
-        }),
-        '-vn',
-        '-ac', '1',
-        '-ar', '24000',
-        '-b:a', '64k',
-        '-threads', '1',
-        '-f', 'mp3',
-        'pipe:1'
-    ];
+    req.socket?.setNoDelay?.(true);
+    req.socket?.setKeepAlive?.(true, 10000);
 
-    const ff = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    ff.stdout.pipe(res);
+    let closed = false;
+    let activeProc = null;
+    let retryTimer = null;
+    let retries = 0;
 
-    ff.stderr.on('data', (chunk) => {
-        console.error('[FFMPEG TV]', chunk.toString('utf8').trim().slice(-240));
-    });
-
-    ff.on('error', (err) => {
-        console.error('[FFMPEG TV] Không khởi chạy được ffmpeg:', err.message);
-        if (!res.headersSent) {
-            res.status(500).end('FFmpeg error');
-        } else {
-            res.end();
+    const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (retryTimer) {
+            clearTimeout(retryTimer);
+            retryTimer = null;
         }
-    });
+        safeKillProcess(activeProc, 'SIGKILL');
+        activeProc = null;
+    };
 
-    ff.on('close', () => {
-        if (!res.writableEnded) {
-            res.end();
-        }
-    });
+    req.on('close', cleanup);
+    req.on('aborted', cleanup);
+    res.on('error', cleanup);
 
-    req.on('close', () => {
-        safeKillProcess(ff, 'SIGKILL');
-    });
+    const startAudioSegment = () => {
+        if (closed || res.writableEnded || res.destroyed) return;
+
+        const args = [
+            ...buildProbeInputArgs(streamUrl, {
+                reconnect: true,
+                probeUs: 2000000,
+                rwTimeoutUs: 12000000
+            }),
+            '-vn',
+            '-ac', '1',
+            '-ar', '24000',
+            '-b:a', '64k',
+            '-threads', '1',
+            '-f', 'mp3',
+            'pipe:1'
+        ];
+
+        const ff = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        activeProc = ff;
+        let receivedBytes = 0;
+
+        ff.stdout.on('data', (chunk) => {
+            if (closed || res.writableEnded || res.destroyed) return;
+            receivedBytes += chunk.length;
+            retries = 0;
+            touchActiveRgb565Workers();
+            res.write(chunk);
+        });
+
+        ff.stderr.on('data', (chunk) => {
+            console.error('[FFMPEG TV]', chunk.toString('utf8').trim().slice(-240));
+        });
+
+        ff.on('error', (err) => {
+            console.error('[FFMPEG TV] Không khởi chạy được ffmpeg:', err.message);
+        });
+
+        ff.on('close', (code) => {
+            if (activeProc === ff) {
+                activeProc = null;
+            }
+            if (closed || res.writableEnded || res.destroyed) return;
+
+            if (retries >= TV_AUDIO_MAX_RETRIES) {
+                console.warn(`[FFMPEG TV] Hết số lần reconnect (${TV_AUDIO_MAX_RETRIES}), đóng audio stream`);
+                res.end();
+                return;
+            }
+
+            retries += 1;
+            const delay = receivedBytes > 0 ? TV_AUDIO_RECONNECT_DELAY_MS : Math.min(5000, TV_AUDIO_RECONNECT_DELAY_MS * retries);
+            console.warn(`[FFMPEG TV] Audio kết thúc (code=${code}, bytes=${receivedBytes}), reconnect lần ${retries} sau ${delay}ms`);
+            retryTimer = setTimeout(startAudioSegment, delay);
+        });
+    };
+
+    startAudioSegment();
 });
 
 app.get('/api/status', (_req, res) => {
@@ -893,7 +959,7 @@ wssCamera.on('connection', (ws) => {
 });
 
 wssRobot.on('connection', (ws, req) => {
-    const ip = req.socket.remoteAddress;
+    const ip = getClientIp(req);
     console.log(`[ROBOT] Kết nối từ ${ip}`);
     robotSocket = ws;
 
