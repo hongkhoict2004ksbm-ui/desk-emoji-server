@@ -1,3 +1,5 @@
+'use strict';
+
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
@@ -16,6 +18,8 @@ const TV_BG_FPS = Number.parseFloat(process.env.TV_BG_FPS || '1') || 1;
 const TV_BG_IDLE_TIMEOUT_MS = Number.parseInt(process.env.TV_BG_IDLE_TIMEOUT_MS || '60000', 10) || 60000;
 const TV_BG_RESTART_DELAY_MS = Number.parseInt(process.env.TV_BG_RESTART_DELAY_MS || '2500', 10) || 2500;
 const TV_PROBE_US = Number.parseInt(process.env.TV_PROBE_US || '1500000', 10) || 1500000;
+const TV_STREAM_HEARTBEAT_MS = Number.parseInt(process.env.TV_STREAM_HEARTBEAT_MS || '5000', 10);
+const TV_STREAM_MAX_QUEUED_FRAMES = Number.parseInt(process.env.TV_STREAM_MAX_QUEUED_FRAMES || '2', 10) || 2;
 const TV_USER_AGENT =
     process.env.TV_USER_AGENT ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -225,7 +229,7 @@ function buildRobotTvRgb565Url(rawUrl, req = null, width = TV_FRAME_W, height = 
     if (!trimmed) return '';
 
     const base = getPublicBaseUrl(req);
-    return `${base}/api/tv-rgb565?url=${encodeURIComponent(trimmed)}&w=${width}&h=${height}`;
+    return `${base}/api/tv-rgb565-stream?url=${encodeURIComponent(trimmed)}&w=${width}&h=${height}`;
 }
 
 function sendTvControlToRobot({ action = 'play', channel = '', url = '', req = null } = {}) {
@@ -352,6 +356,16 @@ function stopBackgroundWorker(cacheKey) {
     worker.proc = null;
     worker.partialBuf = Buffer.alloc(0);
     worker.latestBuffer = null;
+    if (worker.subscribers && worker.subscribers.size > 0) {
+        for (const closeFn of Array.from(worker.subscribers)) {
+            try {
+                closeFn();
+            } catch (_err) {
+                // Bỏ qua lỗi khi đóng stream cũ
+            }
+        }
+        worker.subscribers.clear();
+    }
     if (worker.waiters.length > 0) {
         const pending = worker.waiters.splice(0, worker.waiters.length);
         for (const w of pending) {
@@ -480,7 +494,8 @@ function getOrCreateBackgroundWorker(streamUrl, width, height) {
             stopped: false,
             restartTimer: null,
             idleTimer: null,
-            waiters: []
+            waiters: [],
+            subscribers: new Set()
         };
 
         worker.idleTimer = setInterval(() => {
@@ -546,6 +561,15 @@ async function getCachedTvRgb565Frame(streamUrl, width, height) {
     }
 }
 
+function writeRgb565StreamPacket(res, streamStartTs, frameBuffer, tsMs) {
+    const ptsMs = Math.max(0, (tsMs || Date.now()) - streamStartTs) >>> 0;
+    const header = Buffer.allocUnsafe(8);
+    header.writeUInt32LE(ptsMs, 0);
+    header.writeUInt32LE(frameBuffer.length, 4);
+    res.write(header);
+    res.write(frameBuffer);
+}
+
 app.get('/api/tv-frame', async (req, res) => {
     const streamUrl = String(req.query.url || '').trim();
     if (!isValidHttpUrl(streamUrl)) {
@@ -577,6 +601,96 @@ app.get('/api/tv-frame', async (req, res) => {
             detail: err.message
         });
     }
+});
+
+app.get('/api/tv-rgb565-stream', (req, res) => {
+    const streamUrl = String(req.query.url || '').trim();
+    if (!isValidHttpUrl(streamUrl)) {
+        return res.status(400).json({ ok: false, error: 'URL stream không hợp lệ' });
+    }
+
+    const width = clampInt(req.query.w, 64, 240, TV_FRAME_W);
+    const height = clampInt(req.query.h, 64, 240, TV_FRAME_H);
+    const worker = getOrCreateBackgroundWorker(streamUrl, width, height);
+
+    res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'X-Frame-Width': String(width),
+        'X-Frame-Height': String(height),
+        'X-Pixel-Format': 'RGB565LE',
+        'Cache-Control': 'no-cache, no-store',
+        'Connection': 'keep-alive'
+    });
+
+    req.socket?.setNoDelay?.(true);
+
+    let closed = false;
+    let lastSentSeq = -1;
+    let lastWriteTs = Date.now();
+    const streamStartTs = Date.now();
+    const fps = clampFps(TV_BG_FPS, 1);
+    const intervalMs = Math.max(120, Math.round(1000 / fps));
+    const maxQueuedBytes = (worker.expectedBytes + 8) * Math.max(1, TV_STREAM_MAX_QUEUED_FRAMES);
+
+    const pushLatest = () => {
+        if (closed || res.writableEnded || res.destroyed) return;
+        const now = Date.now();
+
+        if (!worker.latestBuffer) {
+            if (TV_STREAM_HEARTBEAT_MS > 0 &&
+                now - lastWriteTs >= TV_STREAM_HEARTBEAT_MS &&
+                res.writableLength === 0) {
+                const hb = Buffer.allocUnsafe(8);
+                hb.writeUInt32LE(Math.max(0, now - streamStartTs) >>> 0, 0);
+                hb.writeUInt32LE(0, 4);
+                res.write(hb);
+                lastWriteTs = now;
+            }
+            return;
+        }
+
+        if (worker.frameCount === lastSentSeq) return;
+        if (res.writableLength > maxQueuedBytes) return;
+
+        const frameSeq = worker.frameCount;
+        const frameBuf = worker.latestBuffer;
+        const frameTs = worker.latestTs;
+
+        lastSentSeq = frameSeq;
+        writeRgb565StreamPacket(res, streamStartTs, frameBuf, frameTs);
+        lastWriteTs = now;
+    };
+
+    const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(timer);
+        worker.subscribers?.delete(forceClose);
+    };
+
+    const forceClose = () => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) {
+            res.end();
+        }
+    };
+
+    worker.subscribers?.add(forceClose);
+
+    const timer = setInterval(() => {
+        if (closed || tvRgb565Workers.get(worker.cacheKey) !== worker || worker.stopped) {
+            forceClose();
+            return;
+        }
+        worker.lastAccessTs = Date.now();
+        pushLatest();
+    }, intervalMs);
+
+    req.on('close', cleanup);
+    req.on('aborted', cleanup);
+    res.on('error', cleanup);
+
+    pushLatest();
 });
 
 app.get('/api/tv-rgb565', async (req, res) => {
@@ -935,12 +1049,16 @@ wssUi.on('connection', (ws, req) => {
     });
 });
 
-process.on('SIGTERM', () => {
+function shutdown(signal) {
+    console.log(`[SERVER] Nhận ${signal}, đang dừng worker RGB565...`);
     for (const key of Array.from(tvRgb565Workers.keys())) {
         stopBackgroundWorker(key);
     }
     process.exit(0);
-});
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server đang chạy tại http://localhost:${PORT}`);
